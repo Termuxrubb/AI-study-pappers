@@ -27,12 +27,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -83,14 +82,13 @@ import java.io.File
 @Composable
 fun HomeScreen(
     history: List<ExamAttemptRecord>,
-    userDisplayName: String = "",
+    hasApiKey: Boolean = true,
     onStartExam: () -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenRecord: (ExamAttemptRecord) -> Unit,
-    onDeleteRecord: (String) -> Unit,
-    onSignOut: (() -> Unit)? = null
+    onDeleteRecord: (String) -> Unit
 ) {
     var recordToDelete by remember { mutableStateOf<ExamAttemptRecord?>(null) }
-    var showSignOutConfirm by remember { mutableStateOf(false) }
 
     PremiumNavyBackground {
         LazyColumn(
@@ -128,11 +126,7 @@ fun HomeScreen(
                                 color = BrightGold
                             )
                             Text(
-                                text = if (userDisplayName.isNotBlank()) {
-                                    "Cloud synced • $userDisplayName"
-                                } else {
-                                    stringResource(R.string.brand_institute_tagline)
-                                },
+                                text = stringResource(R.string.brand_institute_tagline),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = SlateBlueText,
                                 maxLines = 1,
@@ -141,20 +135,42 @@ fun HomeScreen(
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        GoldPillBadge(text = "LIVE AI")
-                        if (onSignOut != null) {
-                            Spacer(Modifier.width(4.dp))
-                            IconButton(
-                                onClick = { showSignOutConfirm = true },
-                                modifier = Modifier.testTag("home_sign_out_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Logout,
-                                    contentDescription = "Sign out",
-                                    tint = BrightGold,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
+                        GoldPillBadge(text = if (hasApiKey) "AI READY" else "KEY NEEDED")
+                        Spacer(Modifier.width(4.dp))
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.testTag("home_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = "Settings",
+                                tint = BrightGold,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Warning banner if API key is missing
+            if (!hasApiKey) {
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenSettings),
+                        shape = RoundedCornerShape(12.dp),
+                        color = CrimsonAlert.copy(alpha = 0.2f),
+                        border = BorderStroke(1.dp, CrimsonAlert.copy(alpha = 0.6f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "⚠️ Gemini API key not set. Tap here to configure your free API key in Settings.",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                     }
                 }
@@ -332,7 +348,7 @@ fun HomeScreen(
             title = { Text("Delete Exam Record?", color = MaterialTheme.colorScheme.onBackground) },
             text = {
                 Text(
-                    "Remove ${record.paperAnalysis.subject} (${record.formattedDate}) from your cloud and local history?",
+                    "Remove ${record.paperAnalysis.subject} (${record.formattedDate}) from your local history?",
                     color = SlateBlueText
                 )
             },
@@ -349,35 +365,6 @@ fun HomeScreen(
             dismissButton = {
                 TextButton(onClick = { recordToDelete = null }) {
                     Text("Cancel", color = BrightGold)
-                }
-            }
-        )
-    }
-
-    if (showSignOutConfirm && onSignOut != null) {
-        AlertDialog(
-            onDismissRequest = { showSignOutConfirm = false },
-            containerColor = RoyalNavy,
-            title = { Text("Sign out of Google?", color = MaterialTheme.colorScheme.onBackground) },
-            text = {
-                Text(
-                    "Your exam history stays safely backed up in your Google account.",
-                    color = SlateBlueText
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showSignOutConfirm = false
-                        onSignOut()
-                    }
-                ) {
-                    Text("Sign out", color = BrightGold, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSignOutConfirm = false }) {
-                    Text("Cancel", color = SlateBlueText)
                 }
             }
         )
@@ -424,7 +411,6 @@ private fun HistoryAttemptCard(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Certificate Thumbnail (16:9)
             val certFile = record.certificateImagePath?.let { File(it) }?.takeIf { it.exists() }
             Box(
                 modifier = Modifier

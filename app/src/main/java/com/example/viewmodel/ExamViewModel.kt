@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.AppConfig
+import com.example.data.ApiKeyManager
 import com.example.data.EvaluationResult
 import com.example.data.ExamAttemptRecord
 import com.example.data.ExamScreen
@@ -17,14 +18,10 @@ import com.example.data.StudentDetails
 import com.example.data.UploadedPaperFile
 import com.example.data.local.AppDatabase
 import com.example.data.local.ExamRepository
-import com.example.data.remote.CloudExamRepository
 import com.example.service.FriendlyAiException
 import com.example.service.GeminiExamService
 import com.example.service.NetworkMonitor
 import com.example.utils.ImageAndPdfUtils
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,8 +30,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -88,6 +83,9 @@ data class ScannerUiState(
 data class FutureDropUiState(
     val currentScreen: ExamScreen = ExamScreen.WELCOME,
     val isOnline: Boolean = true,
+    val apiKey: String = "",
+    val isKeyTesting: Boolean = false,
+    val keyTestResult: String? = null,
     val uploadedFile: UploadedPaperFile? = null,
     val uploadPreviewBitmap: Bitmap? = null,
     val uploadError: String? = null,
@@ -102,59 +100,21 @@ data class FutureDropUiState(
     val activeToastMessage: String? = null
 )
 
-class ExamViewModel @JvmOverloads constructor(
-    application: Application,
-    private val currentUserId: String = ""
-) : AndroidViewModel(application) {
+class ExamViewModel(application: Application) : AndroidViewModel(application) {
     private val context = application.applicationContext
     private val db = AppDatabase.getInstance(context)
     private val repository = ExamRepository(context, db.examRecordDao())
-    private val cloudRepository = CloudExamRepository(context)
     private val networkMonitor = NetworkMonitor(context)
-    private val geminiService = GeminiExamService()
 
-    private val _cloudSyncError = MutableStateFlow<String?>(null)
-    val cloudSyncError: StateFlow<String?> = _cloudSyncError.asStateFlow()
+    private var currentApiKey = ""
+    private val geminiService = GeminiExamService { currentApiKey }
 
-    private val cloudExamsFlow = cloudRepository.observeExams(currentUserId)
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            _cloudSyncError.value = rootError.message ?: "Cloud sync temporarily unavailable."
-            emit(emptyList())
-        }
-
-    val historyRecords: StateFlow<List<ExamAttemptRecord>> = combine(
-        repository.historyFlow,
-        cloudExamsFlow
-    ) { localList, cloudList ->
-        val localById = localList.associateBy { it.id }
-        if (cloudList.isEmpty()) {
-            localList
-        } else {
-            val merged = cloudList.map { remote ->
-                val localMatch = localById[remote.id]
-                if (localMatch != null) {
-                    remote.copy(
-                        certificateImagePath = localMatch.certificateImagePath,
-                        scannedPagePaths = localMatch.scannedPagePaths
-                    )
-                } else {
-                    remote
-                }
-            }
-            val remoteIds = merged.map { it.id }.toSet()
-            val localOnly = localList.filterNot { it.id in remoteIds }
-            (merged + localOnly).sortedByDescending { it.timestampMillis }
-        }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+    val historyRecords: StateFlow<List<ExamAttemptRecord>> = repository.historyFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
     private val _uiState = MutableStateFlow(
         FutureDropUiState(
-            currentScreen = if (currentUserId.isNotBlank()) ExamScreen.HOME else ExamScreen.WELCOME,
+            currentScreen = ExamScreen.WELCOME,
             isOnline = networkMonitor.isOnline.value
         )
     )
@@ -172,14 +132,46 @@ class ExamViewModel @JvmOverloads constructor(
                 _uiState.update { it.copy(isOnline = online) }
             }
         }
-        val user = Firebase.auth.currentUser
-        if (user != null && user.uid == currentUserId && currentUserId.isNotBlank()) {
-            viewModelScope.launch {
-                cloudRepository.upsertUserProfile(user).onFailure { err ->
-                    _cloudSyncError.value = err.message
-                }
+        viewModelScope.launch {
+            ApiKeyManager.getApiKeyFlow(context).collect { key ->
+                currentApiKey = key
+                _uiState.update { it.copy(apiKey = key) }
             }
         }
+    }
+
+    fun saveApiKey(key: String) {
+        viewModelScope.launch {
+            ApiKeyManager.saveApiKey(context, key)
+            showToast("API key saved successfully.")
+        }
+    }
+
+    fun testApiKey(keyToTest: String) {
+        val key = keyToTest.trim()
+        if (key.isBlank()) {
+            _uiState.update { it.copy(keyTestResult = "API key cannot be empty.") }
+            return
+        }
+        _uiState.update { it.copy(isKeyTesting = true, keyTestResult = null) }
+        viewModelScope.launch {
+            val result = geminiService.testApiKey(key)
+            _uiState.update {
+                it.copy(
+                    isKeyTesting = false,
+                    keyTestResult = if (result.isSuccess) "Success! API key is valid and working." else "Failed: ${result.exceptionOrNull()?.localizedMessage}"
+                )
+            }
+        }
+    }
+
+    fun openSettings() {
+        _uiState.update { it.copy(currentScreen = ExamScreen.SETTINGS, keyTestResult = null) }
+    }
+
+    fun closeSettings() {
+        val next = if (repository.hasSeenIntro()) ExamScreen.HOME else ExamScreen.WELCOME
+        _uiState.update { it.copy(currentScreen = next) }
     }
 
     fun recheckInternet() {
@@ -205,6 +197,11 @@ class ExamViewModel @JvmOverloads constructor(
     }
 
     fun startNewExamFlow() {
+        if (currentApiKey.isBlank()) {
+            openSettings()
+            showToast("Please enter your free Gemini API key first.")
+            return
+        }
         stopExamTimers()
         currentAttemptId = UUID.randomUUID().toString()
         _uiState.update {
@@ -228,6 +225,7 @@ class ExamViewModel @JvmOverloads constructor(
     fun navigateBackIfAllowed() {
         val current = _uiState.value.currentScreen
         when (current) {
+            ExamScreen.SETTINGS -> _uiState.update { it.copy(currentScreen = ExamScreen.HOME) }
             ExamScreen.UPLOAD_PAPER -> _uiState.update { it.copy(currentScreen = ExamScreen.HOME) }
             ExamScreen.PAPER_VALIDATION -> {
                 if (_uiState.value.paperValidation !is PaperValidationUiState.Checking) {
@@ -243,7 +241,6 @@ class ExamViewModel @JvmOverloads constructor(
             ExamScreen.CERTIFICATE -> {
                 _uiState.update { it.copy(currentScreen = ExamScreen.RESULT) }
             }
-            // Locked screens: Welcome, Intro, Home, OMR, Scanner, Evaluation
             else -> Unit
         }
     }
@@ -460,7 +457,6 @@ class ExamViewModel @JvmOverloads constructor(
         _uiState.update { state ->
             val omr = state.omrState
             if (omr.isOmrPermanentlyLocked || omr.isPaused) return@update state
-            // Real exam rule: once tapped, bubble is permanently locked and cannot be changed or undone.
             if (omr.lockedAnswers.containsKey(questionNumber)) return@update state
             state.copy(
                 omrState = omr.copy(
@@ -474,7 +470,7 @@ class ExamViewModel @JvmOverloads constructor(
         val omr = _uiState.value.omrState
         if (omr.isPaused || omr.isOmrPermanentlyLocked) return
         if (omr.pausesRemaining <= 0) {
-            showToast("All 3 emergency pauses have been used. Focus lock stays active.")
+            showToast("All 3 emergency pauses have been used.")
             return
         }
 
@@ -564,9 +560,9 @@ class ExamViewModel @JvmOverloads constructor(
                 scannerState = ScannerUiState(),
                 currentScreen = ExamScreen.NOTEBOOK_SCANNER,
                 activeToastMessage = if (autoSubmitted) {
-                    "3h 20m reached. OMR sheet auto-submitted and locked."
+                    "3h 20m reached. OMR auto-submitted and locked."
                 } else {
-                    "OMR locked. Now scan your handwritten notebook pages."
+                    "OMR locked. Now scan your notebook pages."
                 }
             )
         }
@@ -579,10 +575,6 @@ class ExamViewModel @JvmOverloads constructor(
         pauseTimerJob = null
     }
 
-    /**
-     * Evaluates a live camera frame on-device first (fast blur check) and only calls Gemini
-     * at most once every 2.2 seconds when sharp to conserve free-tier quota.
-     */
     fun processAutoScanFrame(frameBitmap: Bitmap) {
         val state = _uiState.value
         if (state.currentScreen != ExamScreen.NOTEBOOK_SCANNER) return
@@ -786,6 +778,8 @@ class ExamViewModel @JvmOverloads constructor(
                     certificateImagePath = null
                 )
 
+                repository.saveAttempt(record)
+
                 _uiState.update {
                     it.copy(
                         activeRecord = record,
@@ -841,11 +835,6 @@ class ExamViewModel @JvmOverloads constructor(
                 )
                 val updated = record.copy(certificateImagePath = file.absolutePath)
                 repository.saveAttempt(updated)
-                if (currentUserId.isNotBlank()) {
-                    cloudRepository.saveExam(updated).onFailure { err ->
-                        _cloudSyncError.value = err.message ?: "Saved locally; cloud backup failed."
-                    }
-                }
                 val savedGallery = if (alsoSaveToGallery) {
                     ImageAndPdfUtils.saveBitmapToGallery(context, bitmap, safeFileName)
                 } else {
@@ -892,11 +881,6 @@ class ExamViewModel @JvmOverloads constructor(
     fun deleteHistoryRecord(recordId: String) {
         viewModelScope.launch {
             repository.deleteAttempt(recordId)
-            if (currentUserId.isNotBlank()) {
-                cloudRepository.deleteExam(recordId).onFailure { err ->
-                    _cloudSyncError.value = err.message ?: "Deleted locally; cloud delete failed."
-                }
-            }
         }
     }
 

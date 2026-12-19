@@ -11,6 +11,7 @@ enum class ExamScreen {
     WELCOME,
     INTRO,
     HOME,
+    SETTINGS,
     UPLOAD_PAPER,
     PAPER_VALIDATION,
     STUDENT_DETAILS,

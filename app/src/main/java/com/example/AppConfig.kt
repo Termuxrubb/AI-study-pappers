@@ -5,9 +5,9 @@ package com.example
  * Change model names, exam duration, or pause limits in one place here.
  */
 object AppConfig {
-    // Firebase AI Logic Gemini model identifiers
-    const val GEMINI_PRIMARY_MODEL = "gemini-4-hydrogen"
-    const val GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+    // Gemini model identifiers
+    const val GEMINI_PRIMARY_MODEL = "gemini-3.5-flash-lite"
+    const val GEMINI_FALLBACK_MODEL = "gemini-1.5-flash"
 
     // Rate limiting & failover timeouts
     const val MIN_AI_REQUEST_INTERVAL_MS = 2_000L
