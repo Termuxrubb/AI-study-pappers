@@ -1,0 +1,33 @@
+<resources>
+    <string name="app_name">Future Drop</string>
+    <string name="brand_institute_tagline">Focus. Attempt. Excel.</string>
+    <string name="no_internet_title">No internet connection</string>
+    <string name="no_internet_subtitle">Future Drop requires an active internet connection for AI validation, scanning, and evaluation.</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_continue">Continue</string>
+    <string name="action_next">Next</string>
+    <string name="action_get_started">Get Started</string>
+    <string name="action_start">Start</string>
+    <string name="action_analyse">Analyse</string>
+    <string name="action_start_exam">Start Exam</string>
+    <string name="action_submit_omr">Submit OMR</string>
+    <string name="action_upload_another">Upload another file</string>
+    <string name="action_save">Save</string>
+    <string name="action_done">Done</string>
+    <string name="action_share">Share</string>
+    <string name="action_save_gallery">Save to Gallery</string>
+    <string name="home_history_title">History</string>
+    <string name="home_history_empty">No papers solved yet</string>
+    <string name="upload_title">Upload Question PDF</string>
+    <string name="paper_checking_message">AI is checking your paper</string>
+    <string name="paper_rejected_title">This does not look like a question paper</string>
+    <string name="scanner_blur_hint">Hold steady, image is blurry</string>
+    <string name="eval_waiting_message">AI is checking your answers... this may take about 2 to 3 minutes</string>
+    <string name="certificate_title">CERTIFICATE</string>
+    <string name="certificate_footer_email">pnshment@gmail.com</string>
+    <string name="cd_future_drop_logo">Future Drop institute logo</string>
+    <string name="cd_intro_illustration">Onboarding illustration</string>
+    <string name="cd_certificate_thumbnail">Certificate thumbnail</string>
+    <string name="cd_scanned_page">Scanned notebook page</string>
+    <string name="cd_delete_page">Delete page</string>
+</resources>

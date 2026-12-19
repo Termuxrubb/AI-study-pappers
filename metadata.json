@@ -1,0 +1,6 @@
+{
+  "name": "Future Drop",
+  "description": "Timed exam app with AI question paper validation, locked OMR sheet, auto-scanning notebook capture, examiner-style AI evaluation, and golden landscape certificates.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
