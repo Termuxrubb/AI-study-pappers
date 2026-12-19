@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
@@ -82,11 +83,14 @@ import java.io.File
 @Composable
 fun HomeScreen(
     history: List<ExamAttemptRecord>,
+    userDisplayName: String = "",
     onStartExam: () -> Unit,
     onOpenRecord: (ExamAttemptRecord) -> Unit,
-    onDeleteRecord: (String) -> Unit
+    onDeleteRecord: (String) -> Unit,
+    onSignOut: (() -> Unit)? = null
 ) {
     var recordToDelete by remember { mutableStateOf<ExamAttemptRecord?>(null) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
 
     PremiumNavyBackground {
         LazyColumn(
@@ -108,7 +112,10 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         FutureDropCrest(size = 52.dp)
                         Spacer(Modifier.width(14.dp))
                         Column {
@@ -121,13 +128,35 @@ fun HomeScreen(
                                 color = BrightGold
                             )
                             Text(
-                                text = stringResource(R.string.brand_institute_tagline),
+                                text = if (userDisplayName.isNotBlank()) {
+                                    "Cloud synced • $userDisplayName"
+                                } else {
+                                    stringResource(R.string.brand_institute_tagline)
+                                },
                                 style = MaterialTheme.typography.labelMedium,
-                                color = SlateBlueText
+                                color = SlateBlueText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    GoldPillBadge(text = "LIVE AI")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        GoldPillBadge(text = "LIVE AI")
+                        if (onSignOut != null) {
+                            Spacer(Modifier.width(4.dp))
+                            IconButton(
+                                onClick = { showSignOutConfirm = true },
+                                modifier = Modifier.testTag("home_sign_out_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Logout,
+                                    contentDescription = "Sign out",
+                                    tint = BrightGold,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -303,7 +332,7 @@ fun HomeScreen(
             title = { Text("Delete Exam Record?", color = MaterialTheme.colorScheme.onBackground) },
             text = {
                 Text(
-                    "Remove ${record.paperAnalysis.subject} (${record.formattedDate}) from your local history?",
+                    "Remove ${record.paperAnalysis.subject} (${record.formattedDate}) from your cloud and local history?",
                     color = SlateBlueText
                 )
             },
@@ -320,6 +349,35 @@ fun HomeScreen(
             dismissButton = {
                 TextButton(onClick = { recordToDelete = null }) {
                     Text("Cancel", color = BrightGold)
+                }
+            }
+        )
+    }
+
+    if (showSignOutConfirm && onSignOut != null) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirm = false },
+            containerColor = RoyalNavy,
+            title = { Text("Sign out of Google?", color = MaterialTheme.colorScheme.onBackground) },
+            text = {
+                Text(
+                    "Your exam history stays safely backed up in your Google account.",
+                    color = SlateBlueText
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showSignOutConfirm = false
+                        onSignOut()
+                    }
+                ) {
+                    Text("Sign out", color = BrightGold, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutConfirm = false }) {
+                    Text("Cancel", color = SlateBlueText)
                 }
             }
         )

@@ -1,0 +1,154 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.displayName is string &&
+             data.displayName.size() <= 120 &&
+             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 200)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidStudentMap(s) {
+      return s is map &&
+             s.keys().hasAll(['fullName', 'studentClass', 'rollNumber', 'schoolName', 'boardOrMedium']) &&
+             s.keys().hasOnly(['fullName', 'studentClass', 'rollNumber', 'schoolName', 'boardOrMedium']) &&
+             s.fullName is string && s.fullName.size() <= 120 &&
+             s.studentClass is string && s.studentClass.size() <= 30 &&
+             s.rollNumber is string && s.rollNumber.size() <= 40 &&
+             s.schoolName is string && s.schoolName.size() <= 160 &&
+             s.boardOrMedium is string && s.boardOrMedium.size() <= 120;
+    }
+
+    function isValidPaperMap(p) {
+      return p is map &&
+             p.keys().hasAll(['subject', 'studentClass', 'boardOrExam', 'language', 'totalMarks', 'totalQuestions', 'questionTypes', 'answerKeySummary', 'questions']) &&
+             p.keys().hasOnly(['subject', 'studentClass', 'boardOrExam', 'language', 'totalMarks', 'totalQuestions', 'questionTypes', 'answerKeySummary', 'questions']) &&
+             p.subject is string && p.subject.size() >= 1 && p.subject.size() <= 150 &&
+             p.studentClass is string && p.studentClass.size() <= 40 &&
+             p.boardOrExam is string && p.boardOrExam.size() <= 120 &&
+             p.language is string && p.language.size() <= 60 &&
+             p.totalMarks is int && p.totalMarks >= 1 && p.totalMarks <= 10000 &&
+             p.totalQuestions is int && p.totalQuestions >= 1 && p.totalQuestions <= 500 &&
+             p.questionTypes is string && p.questionTypes.size() <= 60 &&
+             p.answerKeySummary is string && p.answerKeySummary.size() <= 4000 &&
+             p.questions is list && p.questions.size() <= 200 &&
+             (p.questions.size() == 0 || p.questions[0] is map);
+    }
+
+    function isValidEvaluationMap(e) {
+      return e is map &&
+             e.keys().hasAll(['totalMarks', 'scoredMarks', 'marksLost', 'summary', 'mistakes', 'goodAnswers', 'topicPerformance']) &&
+             e.keys().hasOnly(['totalMarks', 'scoredMarks', 'marksLost', 'summary', 'mistakes', 'goodAnswers', 'topicPerformance']) &&
+             (e.totalMarks is number) && e.totalMarks >= 1 && e.totalMarks <= 10000 &&
+             (e.scoredMarks is number) && e.scoredMarks >= 0 && e.scoredMarks <= 10000 &&
+             (e.marksLost is number) && e.marksLost >= 0 && e.marksLost <= 10000 &&
+             e.summary is string && e.summary.size() <= 2000 &&
+             e.mistakes is list && e.mistakes.size() <= 200 &&
+             (e.mistakes.size() == 0 || e.mistakes[0] is map) &&
+             e.goodAnswers is list && e.goodAnswers.size() <= 100 &&
+             (e.goodAnswers.size() == 0 || e.goodAnswers[0] is string) &&
+             e.topicPerformance is list && e.topicPerformance.size() <= 40 &&
+             (e.topicPerformance.size() == 0 || e.topicPerformance[0] is map);
+    }
+
+    function isValidExamRecord(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.formattedDate is string && data.formattedDate.size() <= 60 &&
+             data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 150 &&
+             (data.scoredMarks is number) && data.scoredMarks >= 0 && data.scoredMarks <= 10000 &&
+             (data.totalMarks is number) && data.totalMarks >= 1 && data.totalMarks <= 10000 &&
+             (data.timestampMillis is int || data.timestampMillis is number) && data.timestampMillis >= 0 &&
+             isValidStudentMap(data.student) &&
+             isValidPaperMap(data.paper) &&
+             data.omrAnswers is map && data.omrAnswers.size() <= 250 &&
+             isValidEvaluationMap(data.evaluation) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Private student profile (contains owner-only email PII)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Completed exam history strictly isolated under owning userId wildcard
+      match /exams/{examId} {
+        allow get: if isOwner(userId) && isValidId(examId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(examId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'formattedDate', 'subject', 'scoredMarks', 'totalMarks',
+                           'timestampMillis', 'paper', 'student', 'omrAnswers', 'evaluation',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'formattedDate', 'subject', 'scoredMarks', 'totalMarks',
+                           'timestampMillis', 'paper', 'student', 'omrAnswers', 'evaluation',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidExamRecord(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(examId) &&
+                         isValidExamRecord(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'formattedDate', 'subject', 'scoredMarks', 'totalMarks',
+                           'timestampMillis', 'paper', 'student', 'omrAnswers', 'evaluation',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(examId);
+      }
+    }
+  }
+}

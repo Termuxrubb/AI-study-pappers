@@ -1,0 +1,60 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated student profile stored privately under the user's own document.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "Google account display name." },
+        "email": { "type": "string", "description": "Google account email (owner-only PII)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "ExamRecord": {
+      "title": "ExamRecord",
+      "description": "Completed Future Drop exam attempt with native question paper analysis, locked OMR map, student details, and AI evaluation.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "formattedDate": { "type": "string", "description": "Human-readable exam date string." },
+        "subject": { "type": "string", "description": "Exam subject name." },
+        "scoredMarks": { "type": "number", "description": "Marks scored by the student." },
+        "totalMarks": { "type": "number", "description": "Maximum marks of the question paper." },
+        "timestampMillis": { "type": "number", "description": "Epoch milliseconds for sorting history." },
+        "paper": { "type": "object", "description": "Native map holding extracted paper metadata and questions list." },
+        "student": { "type": "object", "description": "Native map holding candidate details printed on the certificate." },
+        "omrAnswers": { "type": "object", "description": "Native map of question number string to locked bubble option (A-D)." },
+        "evaluation": { "type": "object", "description": "Native map holding AI evaluation summary, mistakes list, goodAnswers list, and topicPerformance list." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "formattedDate",
+        "subject",
+        "scoredMarks",
+        "totalMarks",
+        "timestampMillis",
+        "paper",
+        "student",
+        "omrAnswers",
+        "evaluation",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private student profile owned strictly by the authenticated user."
+    },
+    "/users/{userId}/exams/{examId}": {
+      "schema": { "$ref": "#/entities/ExamRecord" },
+      "description": "Completed exam records isolated under each student's user ID."
+    }
+  }
+}

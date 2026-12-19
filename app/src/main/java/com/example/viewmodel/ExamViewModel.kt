@@ -17,10 +17,14 @@ import com.example.data.StudentDetails
 import com.example.data.UploadedPaperFile
 import com.example.data.local.AppDatabase
 import com.example.data.local.ExamRepository
+import com.example.data.remote.CloudExamRepository
 import com.example.service.FriendlyAiException
 import com.example.service.GeminiExamService
 import com.example.service.NetworkMonitor
 import com.example.utils.ImageAndPdfUtils
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,6 +33,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -96,18 +102,61 @@ data class FutureDropUiState(
     val activeToastMessage: String? = null
 )
 
-class ExamViewModel(application: Application) : AndroidViewModel(application) {
+class ExamViewModel @JvmOverloads constructor(
+    application: Application,
+    private val currentUserId: String = ""
+) : AndroidViewModel(application) {
     private val context = application.applicationContext
     private val db = AppDatabase.getInstance(context)
     private val repository = ExamRepository(context, db.examRecordDao())
+    private val cloudRepository = CloudExamRepository(context)
     private val networkMonitor = NetworkMonitor(context)
     private val geminiService = GeminiExamService()
 
-    val historyRecords: StateFlow<List<ExamAttemptRecord>> = repository.historyFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+    private val _cloudSyncError = MutableStateFlow<String?>(null)
+    val cloudSyncError: StateFlow<String?> = _cloudSyncError.asStateFlow()
+
+    private val cloudExamsFlow = cloudRepository.observeExams(currentUserId)
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            _cloudSyncError.value = rootError.message ?: "Cloud sync temporarily unavailable."
+            emit(emptyList())
+        }
+
+    val historyRecords: StateFlow<List<ExamAttemptRecord>> = combine(
+        repository.historyFlow,
+        cloudExamsFlow
+    ) { localList, cloudList ->
+        val localById = localList.associateBy { it.id }
+        if (cloudList.isEmpty()) {
+            localList
+        } else {
+            val merged = cloudList.map { remote ->
+                val localMatch = localById[remote.id]
+                if (localMatch != null) {
+                    remote.copy(
+                        certificateImagePath = localMatch.certificateImagePath,
+                        scannedPagePaths = localMatch.scannedPagePaths
+                    )
+                } else {
+                    remote
+                }
+            }
+            val remoteIds = merged.map { it.id }.toSet()
+            val localOnly = localList.filterNot { it.id in remoteIds }
+            (merged + localOnly).sortedByDescending { it.timestampMillis }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
     private val _uiState = MutableStateFlow(
-        FutureDropUiState(isOnline = networkMonitor.isOnline.value)
+        FutureDropUiState(
+            currentScreen = if (currentUserId.isNotBlank()) ExamScreen.HOME else ExamScreen.WELCOME,
+            isOnline = networkMonitor.isOnline.value
+        )
     )
     val uiState: StateFlow<FutureDropUiState> = _uiState.asStateFlow()
 
@@ -121,6 +170,14 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             networkMonitor.isOnline.collect { online ->
                 _uiState.update { it.copy(isOnline = online) }
+            }
+        }
+        val user = Firebase.auth.currentUser
+        if (user != null && user.uid == currentUserId && currentUserId.isNotBlank()) {
+            viewModelScope.launch {
+                cloudRepository.upsertUserProfile(user).onFailure { err ->
+                    _cloudSyncError.value = err.message
+                }
             }
         }
     }
@@ -784,6 +841,11 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 val updated = record.copy(certificateImagePath = file.absolutePath)
                 repository.saveAttempt(updated)
+                if (currentUserId.isNotBlank()) {
+                    cloudRepository.saveExam(updated).onFailure { err ->
+                        _cloudSyncError.value = err.message ?: "Saved locally; cloud backup failed."
+                    }
+                }
                 val savedGallery = if (alsoSaveToGallery) {
                     ImageAndPdfUtils.saveBitmapToGallery(context, bitmap, safeFileName)
                 } else {
@@ -830,6 +892,11 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteHistoryRecord(recordId: String) {
         viewModelScope.launch {
             repository.deleteAttempt(recordId)
+            if (currentUserId.isNotBlank()) {
+                cloudRepository.deleteExam(recordId).onFailure { err ->
+                    _cloudSyncError.value = err.message ?: "Deleted locally; cloud delete failed."
+                }
+            }
         }
     }
 
