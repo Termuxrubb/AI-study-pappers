@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -67,15 +68,19 @@ import com.example.ui.theme.MetallicGold
 import com.example.ui.theme.NavyOutline
 import com.example.ui.theme.SlateBlueText
 import com.example.utils.ImageAndPdfUtils
+import com.example.viewmodel.PaperValidationUiState
 
 @Composable
 fun UploadPaperScreen(
     uploadedFile: UploadedPaperFile?,
     previewBitmap: Bitmap?,
     errorMessage: String?,
+    paperValidation: PaperValidationUiState = PaperValidationUiState.Idle,
+    analysisProgress: String = "",
     onFileSelected: (android.net.Uri) -> Unit,
     onClearFile: () -> Unit,
     onAnalyse: () -> Unit,
+    onContinueToDetails: () -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -249,6 +254,42 @@ fun UploadPaperScreen(
                             )
                         }
 
+                        if (paperValidation is PaperValidationUiState.Checking ||
+                            paperValidation is PaperValidationUiState.Accepted ||
+                            analysisProgress.isNotBlank()
+                        ) {
+                            Spacer(Modifier.height(12.dp))
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MetallicGold.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, MetallicGold.copy(alpha = 0.4f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (paperValidation is PaperValidationUiState.Checking) {
+                                        CircularProgressIndicator(
+                                            color = BrightGold,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                    }
+                                    Text(
+                                        text = when (paperValidation) {
+                                            is PaperValidationUiState.Accepted -> "Paper verified! Ready to start."
+                                            is PaperValidationUiState.Checking -> analysisProgress.ifBlank { "Reading document..." }
+                                            else -> analysisProgress
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = BrightGold
+                                    )
+                                }
+                            }
+                        }
+
                         Spacer(Modifier.height(14.dp))
                         NavySecondaryButton(
                             text = "Choose a different file",
@@ -290,14 +331,28 @@ fun UploadPaperScreen(
             }
 
             BottomActionDock {
-                GoldPrimaryButton(
-                    text = stringResource(R.string.action_analyse),
-                    icon = Icons.Rounded.AutoAwesome,
-                    enabled = uploadedFile != null,
-                    onClick = onAnalyse,
-                    modifier = Modifier.fillMaxWidth(),
-                    testTag = "upload_analyse_button"
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (uploadedFile != null && paperValidation is PaperValidationUiState.Checking) {
+                        NavySecondaryButton(
+                            text = "Enter Details While Analysing",
+                            onClick = onContinueToDetails,
+                            modifier = Modifier.fillMaxWidth(),
+                            testTag = "upload_continue_details_button"
+                        )
+                    }
+                    GoldPrimaryButton(
+                        text = if (paperValidation is PaperValidationUiState.Accepted) {
+                            "View Verified Paper"
+                        } else {
+                            stringResource(R.string.action_analyse)
+                        },
+                        icon = Icons.Rounded.AutoAwesome,
+                        enabled = uploadedFile != null,
+                        onClick = onAnalyse,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "upload_analyse_button"
+                    )
+                }
             }
         }
     }

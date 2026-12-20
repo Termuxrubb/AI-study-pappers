@@ -4,6 +4,11 @@ import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -37,6 +43,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PauseCircle
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material.icons.rounded.Timer
@@ -52,15 +59,20 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -93,7 +105,8 @@ import com.example.ui.theme.MetallicGold
 import com.example.ui.theme.MidnightNavy
 import com.example.ui.theme.MutedInkText
 import com.example.ui.theme.NavyOutline
-import com.example.ui.theme.OmrBubbleFilled
+import com.example.ui.theme.OmrBubbleFilledRed
+import com.example.ui.theme.OmrBubbleFilledRedDark
 import com.example.ui.theme.OmrBubbleIdle
 import com.example.ui.theme.OmrGridLine
 import com.example.ui.theme.OmrPaperBg
@@ -108,10 +121,16 @@ import com.example.utils.findActivity
 import com.example.utils.tryStartScreenPinning
 import com.example.utils.tryStopScreenPinning
 import com.example.viewmodel.OmrExamState
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlin.math.min
+
+private data class PendingOmrChange(
+    val questionNumber: Int,
+    val fromOption: String,
+    val toOption: String
+)
 
 @Composable
 fun OmrExamScreen(
@@ -119,6 +138,7 @@ fun OmrExamScreen(
     omrState: OmrExamState,
     rendererHolder: ImageAndPdfUtils.PdfRendererHolder?,
     onSelectAnswer: (questionNumber: Int, option: String) -> Unit,
+    onTabChanged: (Int) -> Unit = {},
     onRequestPause: () -> Unit,
     onResumeFromPause: () -> Unit,
     onSubmitOmr: () -> Unit,
@@ -132,9 +152,27 @@ fun OmrExamScreen(
     val activity = remember(context) { context.findActivity() }
     val lifecycleOwner = LocalLifecycleOwner.current
     var showSubmitConfirm by remember { mutableStateOf(false) }
-    val pagerState = rememberPagerState(pageCount = { 2 })
+    var pendingChange by remember { mutableStateOf<PendingOmrChange?>(null) }
+
+    val pagerState = rememberPagerState(
+        initialPage = omrState.selectedTab.coerceIn(0, 1),
+        pageCount = { 2 }
+    )
     val coroutineScope = rememberCoroutineScope()
     var isPagerScrollEnabled by remember { mutableStateOf(true) }
+
+    // Keep PDF/OMR scroll and zoom state alive across tab switches
+    val omrListState = rememberLazyListState()
+    val pdfListState = rememberLazyListState()
+    var pdfScale by remember { mutableFloatStateOf(1f) }
+    var pdfOffsetX by remember { mutableFloatStateOf(0f) }
+    var pdfOffsetY by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.currentPage }
+            .distinctUntilChanged()
+            .collect { page -> onTabChanged(page) }
+    }
 
     LockScreenOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT)
     KeepScreenOn()
@@ -177,7 +215,10 @@ fun OmrExamScreen(
                 // Focus Lock Header + Giant Countdown Timer
                 Surface(
                     color = MidnightNavy.copy(alpha = 0.96f),
-                    border = BorderStroke(1.dp, if (omrState.isTimeUpAlertActive) CrimsonAlert else MetallicGold.copy(alpha = 0.45f)),
+                    border = BorderStroke(
+                        1.dp,
+                        if (omrState.isTimeUpAlertActive) CrimsonAlert else MetallicGold.copy(alpha = 0.45f)
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -243,7 +284,10 @@ fun OmrExamScreen(
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (canPause) ElevatedNavy else NavyOutline.copy(alpha = 0.35f),
-                                border = BorderStroke(1.dp, if (canPause) AmberWarning.copy(alpha = 0.7f) else NavyOutline),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (canPause) AmberWarning.copy(alpha = 0.7f) else NavyOutline
+                                ),
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(12.dp))
@@ -272,7 +316,7 @@ fun OmrExamScreen(
                     }
                 }
 
-                // Part A: Tab Bar for OMR Sheet | Question Paper
+                // Tab Bar for OMR Sheet | Question Paper
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -283,13 +327,15 @@ fun OmrExamScreen(
                     TabButton(
                         title = "OMR Sheet",
                         selected = pagerState.currentPage == 0,
-                        onClick = { coroutineScope.launch { pagerState.animateScrollToPage(0) } }
+                        onClick = { coroutineScope.launch { pagerState.animateScrollToPage(0) } },
+                        testTag = "omr_tab_sheet"
                     )
                     Spacer(Modifier.width(16.dp))
                     TabButton(
                         title = "Question Paper",
                         selected = pagerState.currentPage == 1,
-                        onClick = { coroutineScope.launch { pagerState.animateScrollToPage(1) } }
+                        onClick = { coroutineScope.launch { pagerState.animateScrollToPage(1) } },
+                        testTag = "omr_tab_paper"
                     )
                 }
 
@@ -324,17 +370,18 @@ fun OmrExamScreen(
                     }
                 }
 
-                // Part A: HorizontalPager between OMR Sheet and Question Paper
+                // HorizontalPager between OMR Sheet and Question Paper
                 HorizontalPager(
                     state = pagerState,
+                    beyondViewportPageCount = 1,
                     userScrollEnabled = isPagerScrollEnabled,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                 ) { page ->
                     if (page == 0) {
-                        // Page 0: OMR Sheet
                         LazyColumn(
+                            state = omrListState,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(horizontal = 14.dp, vertical = 10.dp)
@@ -359,23 +406,24 @@ fun OmrExamScreen(
                                         color = DeepNavy
                                     )
                                     Text(
-                                        text = "Tap a bubble to fill. Each selection is permanently locked.",
+                                        text = "Tap a bubble to fill in red. You get 1 change per question before it locks permanently.",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = MutedInkText
+                                        color = MutedInkText,
+                                        textAlign = TextAlign.Center
                                     )
                                     Spacer(Modifier.height(10.dp))
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .background(Color(0xFFF0E9D8), RoundedCornerShape(8.dp))
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
                                             text = "Q#",
                                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                             color = DeepNavy,
-                                            modifier = Modifier.width(44.dp)
+                                            modifier = Modifier.width(62.dp)
                                         )
                                         options.forEach { opt ->
                                             Text(
@@ -386,14 +434,16 @@ fun OmrExamScreen(
                                                 modifier = Modifier.weight(1f)
                                             )
                                         }
-                                        Spacer(Modifier.width(26.dp))
                                     }
                                 }
                             }
 
                             items(questions, key = { it }) { qNum ->
                                 val selectedOption = omrState.lockedAnswers[qNum]
-                                val isRowLocked = selectedOption != null
+                                val changesUsed = omrState.omrChangeCounts[qNum] ?: 0
+                                val isPermanentlyLocked = selectedOption != null &&
+                                    changesUsed >= AppConfig.MAX_OMR_CHANGES_PER_QUESTION
+                                val hasOneChangeLeft = selectedOption != null && !isPermanentlyLocked
 
                                 Column {
                                     Row(
@@ -402,77 +452,62 @@ fun OmrExamScreen(
                                             .padding(vertical = 6.dp, horizontal = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            text = qNum.toString().padStart(2, '0'),
-                                            style = MaterialTheme.typography.titleMedium.copy(
-                                                fontFamily = JetBrainsMonoFontFamily,
-                                                fontWeight = FontWeight.Bold
-                                            ),
-                                            color = DarkInkText,
-                                            modifier = Modifier.width(44.dp)
-                                        )
-                                        options.forEach { opt ->
-                                            val isFilled = selectedOption == opt
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .minimumInteractiveComponentSize()
-                                                    .clip(CircleShape)
-                                                    .clickable(enabled = !isRowLocked) {
-                                                        AlertFeedbackUtils.vibrateQuickTap(context)
-                                                        onSelectAnswer(qNum, opt)
-                                                    }
-                                                    .testTag("omr_q${qNum}_$opt"),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(38.dp)
-                                                        .clip(CircleShape)
-                                                        .background(
-                                                            when {
-                                                                isFilled -> OmrBubbleFilled
-                                                                isRowLocked -> Color(0xFFEEE8DA)
-                                                                else -> Color.White
-                                                            }
-                                                        )
-                                                        .border(
-                                                            width = if (isFilled) 2.5.dp else 1.5.dp,
-                                                            color = when {
-                                                                isFilled -> MetallicGold
-                                                                isRowLocked -> OmrBubbleIdle.copy(alpha = 0.7f)
-                                                                else -> DeepNavy.copy(alpha = 0.55f)
-                                                            },
-                                                            shape = CircleShape
-                                                        ),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        text = opt,
-                                                        style = MaterialTheme.typography.labelLarge.copy(
-                                                            fontWeight = FontWeight.Bold
-                                                        ),
-                                                        color = when {
-                                                            isFilled -> BrightGold
-                                                            isRowLocked -> MutedInkText.copy(alpha = 0.55f)
-                                                            else -> DarkInkText
-                                                        }
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        Box(
-                                            modifier = Modifier.width(26.dp),
-                                            contentAlignment = Alignment.Center
+                                        Column(
+                                            modifier = Modifier.width(62.dp),
+                                            horizontalAlignment = Alignment.Start
                                         ) {
-                                            if (isRowLocked) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Lock,
-                                                    contentDescription = "Answer locked",
-                                                    tint = MutedInkText,
-                                                    modifier = Modifier.size(16.dp)
+                                            Text(
+                                                text = qNum.toString().padStart(2, '0'),
+                                                style = MaterialTheme.typography.titleMedium.copy(
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = DarkInkText
+                                            )
+                                            if (hasOneChangeLeft) {
+                                                Text(
+                                                    text = "Change left",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    ),
+                                                    color = OmrBubbleFilledRedDark
+                                                )
+                                            } else if (isPermanentlyLocked) {
+                                                Text(
+                                                    text = "Locked",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    ),
+                                                    color = MutedInkText
                                                 )
                                             }
+                                        }
+
+                                        options.forEach { opt ->
+                                            val isFilled = selectedOption == opt
+                                            val canTap = !isPermanentlyLocked && !isFilled
+                                            RedOmrBubble(
+                                                option = opt,
+                                                isFilled = isFilled,
+                                                isPermanentlyLocked = isPermanentlyLocked,
+                                                enabled = canTap,
+                                                testTag = "omr_q${qNum}_$opt",
+                                                modifier = Modifier.weight(1f),
+                                                onClick = {
+                                                    AlertFeedbackUtils.vibrateQuickTap(context)
+                                                    if (selectedOption == null) {
+                                                        onSelectAnswer(qNum, opt)
+                                                    } else if (selectedOption != opt && !isPermanentlyLocked) {
+                                                        pendingChange = PendingOmrChange(
+                                                            questionNumber = qNum,
+                                                            fromOption = selectedOption,
+                                                            toOption = opt
+                                                        )
+                                                    }
+                                                }
+                                            )
                                         }
                                     }
                                     Box(
@@ -485,11 +520,17 @@ fun OmrExamScreen(
                             }
                         }
                     } else {
-                        // Page 1: Question Paper PDF Viewer
                         PdfViewerContent(
                             rendererHolder = rendererHolder,
-                            onZoomChanged = { isZoomed ->
-                                isPagerScrollEnabled = !isZoomed
+                            listState = pdfListState,
+                            scale = pdfScale,
+                            offsetX = pdfOffsetX,
+                            offsetY = pdfOffsetY,
+                            onTransform = { newScale, newOffsetX, newOffsetY ->
+                                pdfScale = newScale
+                                pdfOffsetX = newOffsetX
+                                pdfOffsetY = newOffsetY
+                                isPagerScrollEnabled = newScale <= 1.05f
                             }
                         )
                     }
@@ -561,6 +602,49 @@ fun OmrExamScreen(
         }
     }
 
+    pendingChange?.let { change ->
+        val qLabel = change.questionNumber.toString().padStart(2, '0')
+        AlertDialog(
+            onDismissRequest = { pendingChange = null },
+            containerColor = RoyalNavy,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Warning,
+                    contentDescription = null,
+                    tint = AmberWarning
+                )
+            },
+            title = {
+                Text(
+                    "Use your only change for Q$qLabel?",
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+            },
+            text = {
+                Text(
+                    "Change Q$qLabel from ${change.fromOption} to ${change.toOption}? This is the only change available — after confirming, Q$qLabel will be permanently locked.",
+                    color = SlateBlueText
+                )
+            },
+            confirmButton = {
+                GoldPrimaryButton(
+                    text = "Confirm Change",
+                    onClick = {
+                        pendingChange = null
+                        onSelectAnswer(change.questionNumber, change.toOption)
+                    },
+                    height = 48.dp,
+                    testTag = "omr_confirm_change_button"
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingChange = null }) {
+                    Text("Keep ${change.fromOption}", color = BrightGold)
+                }
+            }
+        )
+    }
+
     if (showSubmitConfirm) {
         AlertDialog(
             onDismissRequest = { showSubmitConfirm = false },
@@ -613,14 +697,109 @@ fun OmrExamScreen(
 }
 
 @Composable
-private fun TabButton(title: String, selected: Boolean, onClick: () -> Unit) {
+private fun RedOmrBubble(
+    option: String,
+    isFilled: Boolean,
+    isPermanentlyLocked: Boolean,
+    enabled: Boolean,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val fillScale by animateFloatAsState(
+        targetValue = if (isFilled) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "omr_fill_scale"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isFilled -> OmrBubbleFilledRedDark
+            isPermanentlyLocked -> OmrBubbleIdle.copy(alpha = 0.55f)
+            else -> DeepNavy.copy(alpha = 0.6f)
+        },
+        animationSpec = tween(220),
+        label = "omr_border_color"
+    )
+    val textColor by animateColorAsState(
+        targetValue = when {
+            isFilled -> Color.White
+            isPermanentlyLocked -> MutedInkText.copy(alpha = 0.4f)
+            else -> DarkInkText
+        },
+        animationSpec = tween(180),
+        label = "omr_text_color"
+    )
+    val rowAlpha = if (isPermanentlyLocked && !isFilled) 0.5f else 1f
+
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .alpha(rowAlpha)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(Color.White)
+                .border(
+                    width = if (isFilled) 2.5.dp else 1.5.dp,
+                    color = borderColor,
+                    shape = CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (fillScale > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .scale(fillScale)
+                        .clip(CircleShape)
+                        .background(OmrBubbleFilledRed)
+                )
+            }
+            Text(
+                text = option,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = textColor
+            )
+            if (isFilled && isPermanentlyLocked) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = "Answer locked",
+                    tint = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(3.dp)
+                        .size(10.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabButton(
+    title: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
     Surface(
         shape = RoundedCornerShape(24.dp),
         color = if (selected) MetallicGold else ElevatedNavy,
         border = BorderStroke(1.dp, if (selected) BrightGold else NavyOutline),
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(24.dp))
             .clickable(onClick = onClick)
+            .testTag(testTag)
     ) {
         Text(
             text = title,
@@ -628,7 +807,7 @@ private fun TabButton(title: String, selected: Boolean, onClick: () -> Unit) {
                 fontWeight = FontWeight.Bold,
                 color = if (selected) MidnightNavy else Color.White
             ),
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
         )
     }
 }
@@ -636,12 +815,13 @@ private fun TabButton(title: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 fun PdfViewerContent(
     rendererHolder: ImageAndPdfUtils.PdfRendererHolder?,
-    onZoomChanged: (Boolean) -> Unit
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    scale: Float,
+    offsetX: Float,
+    offsetY: Float,
+    onTransform: (scale: Float, offsetX: Float, offsetY: Float) -> Unit
 ) {
     val pageCount = rendererHolder?.pageCount ?: 0
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offsetX by remember { mutableFloatStateOf(0f) }
-    var offsetY by remember { mutableFloatStateOf(0f) }
 
     if (pageCount == 0) {
         Box(
@@ -650,31 +830,59 @@ fun PdfViewerContent(
                 .background(OmrPaperBg),
             contentAlignment = Alignment.Center
         ) {
-            Text("No PDF pages available.", color = DarkInkText)
+            Text(
+                text = "No PDF question paper pages available.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = DarkInkText
+            )
         }
         return
+    }
+
+    val visibleRange by remember(listState, pageCount) {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val visibleItems = layoutInfo.visibleItemsInfo
+            if (visibleItems.isEmpty()) {
+                0..min(2, pageCount - 1)
+            } else {
+                val first = (visibleItems.first().index - 1).coerceAtLeast(0)
+                val last = (visibleItems.last().index + 1).coerceAtMost(pageCount - 1)
+                first..last
+            }
+        }
+    }
+
+    val screenWidthPx = LocalContext.current.resources.displayMetrics.widthPixels.coerceAtLeast(720)
+    val quantizedZoom = remember(scale) {
+        when {
+            scale >= 2.5f -> 3
+            scale >= 1.5f -> 2
+            else -> 1
+        }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(OmrPaperBg)
-            .pointerInput(Unit) {
+            .background(Color(0xFFE7E2D6))
+            .pointerInput(scale, offsetX, offsetY) {
                 detectTransformGestures { _, pan, zoom, _ ->
-                    scale = (scale * zoom).coerceIn(1f, 4f)
-                    val isZ = scale > 1.05f
-                    onZoomChanged(isZ)
-                    if (scale == 1f) {
-                        offsetX = 0f
-                        offsetY = 0f
+                    val newScale = (scale * zoom).coerceIn(1f, 4f)
+                    if (newScale <= 1.02f) {
+                        onTransform(1f, 0f, 0f)
                     } else {
-                        offsetX += pan.x
-                        offsetY += pan.y
+                        val maxOffsetX = (size.width * (newScale - 1f)) / 2f
+                        val maxOffsetY = (size.height * (newScale - 1f)) / 2f
+                        val nextX = (offsetX + pan.x).coerceIn(-maxOffsetX, maxOffsetX)
+                        val nextY = (offsetY + pan.y).coerceIn(-maxOffsetY, maxOffsetY)
+                        onTransform(newScale, nextX, nextY)
                     }
                 }
             }
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer(
@@ -683,71 +891,184 @@ fun PdfViewerContent(
                     translationX = offsetX,
                     translationY = offsetY
                 ),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(pageCount, key = { it }) { pageIndex ->
-                PdfPageCard(rendererHolder = rendererHolder, pageIndex = pageIndex)
+                PdfPageCard(
+                    rendererHolder = rendererHolder,
+                    pageIndex = pageIndex,
+                    screenWidthPx = screenWidthPx,
+                    quantizedZoom = quantizedZoom,
+                    shouldRender = pageIndex in visibleRange
+                )
             }
         }
     }
 }
 
 @Composable
-fun PdfPageCard(rendererHolder: ImageAndPdfUtils.PdfRendererHolder?, pageIndex: Int) {
-    var bitmap by remember(pageIndex) { mutableStateOf<Bitmap?>(null) }
-    var isLoading by remember(pageIndex) { mutableStateOf(true) }
-    var hasError by remember(pageIndex) { mutableStateOf(false) }
+fun PdfPageCard(
+    rendererHolder: ImageAndPdfUtils.PdfRendererHolder?,
+    pageIndex: Int,
+    screenWidthPx: Int,
+    quantizedZoom: Int,
+    shouldRender: Boolean
+) {
+    val holder = rendererHolder ?: return
+    val sharpTierKey = "sharp_$quantizedZoom"
 
-    LaunchedEffect(pageIndex, rendererHolder) {
-        isLoading = true
-        hasError = false
-        val bmp = withContext(Dispatchers.IO) {
-            rendererHolder?.renderPage(pageIndex, 1080, 1440)
+    var aspectRatio by remember(pageIndex, holder) {
+        mutableFloatStateOf(holder.getCachedAspectRatio(pageIndex))
+    }
+    var lowEntry by remember(pageIndex, holder) {
+        val cached = holder.getCachedBitmap(pageIndex, "low")
+        mutableStateOf(cached?.let { "${pageIndex}_low" to it })
+    }
+    var sharpEntry by remember(pageIndex, sharpTierKey, holder) {
+        val cached = holder.getCachedBitmap(pageIndex, sharpTierKey)
+        mutableStateOf(cached?.let { "${pageIndex}_$sharpTierKey" to it })
+    }
+    var isLoading by remember(pageIndex, holder) { mutableStateOf(lowEntry == null && sharpEntry == null) }
+    var hasError by remember(pageIndex, holder) { mutableStateOf(false) }
+    var retryCounter by remember(pageIndex, holder) { mutableIntStateOf(0) }
+
+    // Retain active bitmaps so LruCache eviction never recycles a Bitmap currently being drawn
+    DisposableEffect(lowEntry?.first, holder) {
+        val key = lowEntry?.first
+        val bmp = lowEntry?.second
+        if (key != null) holder.retainKey(key)
+        onDispose {
+            if (key != null) holder.releaseKey(key, bmp)
         }
-        if (bmp != null) {
-            bitmap = bmp
+    }
+
+    DisposableEffect(sharpEntry?.first, holder) {
+        val key = sharpEntry?.first
+        val bmp = sharpEntry?.second
+        if (key != null) holder.retainKey(key)
+        onDispose {
+            if (key != null) holder.releaseKey(key, bmp)
+        }
+    }
+
+    LaunchedEffect(pageIndex, holder, shouldRender, sharpTierKey, retryCounter) {
+        if (!shouldRender) return@LaunchedEffect
+
+        hasError = false
+        val loadedRatio = holder.loadPageAspectRatio(pageIndex)
+        aspectRatio = loadedRatio
+
+        if (lowEntry == null && sharpEntry == null) {
+            isLoading = true
+        }
+
+        // Stage 1: instant low-res preview
+        if (lowEntry == null) {
+            val lowResult = holder.renderPage(
+                pageIndex = pageIndex,
+                targetWidthPx = min(420, screenWidthPx / 2),
+                tierKey = "low"
+            )
+            if (lowResult != null) {
+                lowEntry = lowResult
+                isLoading = false
+            }
+        }
+
+        // Stage 2: sharp render for current zoom level
+        val sharpWidth = (screenWidthPx * quantizedZoom).coerceAtMost(2400)
+        val sharpResult = holder.renderPage(
+            pageIndex = pageIndex,
+            targetWidthPx = sharpWidth,
+            tierKey = sharpTierKey
+        )
+        if (sharpResult != null) {
+            sharpEntry = sharpResult
             isLoading = false
-        } else {
+            hasError = false
+        } else if (lowEntry == null) {
+            isLoading = false
             hasError = true
-            isLoading = false
+        }
+    }
+
+    val displayBitmap: Bitmap? = remember(sharpEntry, lowEntry) {
+        val sharp = sharpEntry?.second
+        val low = lowEntry?.second
+        when {
+            sharp != null && !sharp.isRecycled -> sharp
+            low != null && !low.isRecycled -> low
+            else -> null
         }
     }
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(0.75f),
+            .aspectRatio(aspectRatio),
         shape = RoundedCornerShape(8.dp),
-        color = Color.White,
-        border = BorderStroke(1.dp, NavyOutline.copy(alpha = 0.4f))
+        color = Color(0xFFF1F1F1),
+        border = BorderStroke(1.dp, NavyOutline.copy(alpha = 0.3f))
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-            val bmp = bitmap
-            if (bmp != null) {
+            if (displayBitmap != null) {
                 Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "PDF Page ${pageIndex + 1}",
+                    bitmap = displayBitmap.asImageBitmap(),
+                    contentDescription = "Question paper page ${pageIndex + 1}",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
                 )
-            } else if (isLoading) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = MetallicGold, modifier = Modifier.size(36.dp))
-                    Spacer(Modifier.height(8.dp))
-                    Text("Loading page ${pageIndex + 1}...", style = MaterialTheme.typography.labelMedium, color = MutedInkText)
-                }
             } else if (hasError) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Failed to render page ${pageIndex + 1}", color = CrimsonAlert)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(16.dp)
+                ) {
+                    Text(
+                        text = "Could not load page ${pageIndex + 1}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CrimsonAlert,
+                        textAlign = TextAlign.Center
+                    )
                     Spacer(Modifier.height(8.dp))
-                    TextButton(onClick = {
-                        isLoading = true
-                        hasError = false
-                    }) {
-                        Text("Retry", color = BrightGold)
+                    TextButton(
+                        onClick = {
+                            hasError = false
+                            isLoading = true
+                            retryCounter += 1
+                        },
+                        modifier = Modifier.testTag("pdf_retry_page_${pageIndex + 1}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = DeepNavy,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Retry", color = DeepNavy, fontWeight = FontWeight.Bold)
                     }
                 }
+            } else if (isLoading) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(
+                        color = MetallicGold,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Page ${pageIndex + 1}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MutedInkText
+                    )
+                }
+            } else {
+                Text(
+                    text = "Page ${pageIndex + 1}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MutedInkText
+                )
             }
         }
     }

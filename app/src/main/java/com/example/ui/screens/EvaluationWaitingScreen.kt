@@ -55,6 +55,8 @@ import com.example.ui.theme.CrimsonContainer
 import com.example.ui.theme.MetallicGold
 import com.example.ui.theme.NavyOutline
 import com.example.ui.theme.SlateBlueText
+import androidx.compose.material.icons.rounded.CameraAlt
+import com.example.ui.components.NavySecondaryButton
 import com.example.viewmodel.EvaluationUiState
 import kotlinx.coroutines.delay
 
@@ -62,7 +64,9 @@ import kotlinx.coroutines.delay
 fun EvaluationWaitingScreen(
     state: EvaluationUiState,
     scannedCount: Int,
-    onRetry: () -> Unit
+    progressMessage: String = "",
+    onRetry: () -> Unit,
+    onScanNotebookPages: (() -> Unit)? = null
 ) {
     // Locked waiting page — do not allow back navigation
     BackHandler(enabled = true) { /* blocked */ }
@@ -132,13 +136,24 @@ fun EvaluationWaitingScreen(
                         )
                     }
                     BottomActionDock {
-                        GoldPrimaryButton(
-                            text = stringResource(R.string.action_retry),
-                            icon = Icons.Rounded.Refresh,
-                            onClick = onRetry,
-                            modifier = Modifier.fillMaxWidth(),
-                            testTag = "eval_retry_button"
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (onScanNotebookPages != null) {
+                                NavySecondaryButton(
+                                    text = "Scan / Add Notebook Pages",
+                                    icon = Icons.Rounded.CameraAlt,
+                                    onClick = onScanNotebookPages,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    testTag = "eval_scan_pages_button"
+                                )
+                            }
+                            GoldPrimaryButton(
+                                text = stringResource(R.string.action_retry),
+                                icon = Icons.Rounded.Refresh,
+                                onClick = onRetry,
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "eval_retry_button"
+                            )
+                        }
                     }
                 }
 
@@ -200,7 +215,7 @@ fun EvaluationWaitingScreen(
                             borderColor = MetallicGold.copy(alpha = 0.4f)
                         ) {
                             Text(
-                                text = progressNotes[stepIdx],
+                                text = progressMessage.ifBlank { progressNotes[stepIdx] },
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = BrightGold,
                                 textAlign = TextAlign.Center,

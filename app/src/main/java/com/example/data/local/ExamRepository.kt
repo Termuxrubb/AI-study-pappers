@@ -13,7 +13,8 @@ import org.json.JSONArray
 
 class ExamRepository(
     context: Context,
-    private val dao: ExamRecordDao
+    private val dao: ExamRecordDao,
+    private val activeExamDao: ActiveExamDao? = null
 ) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -54,6 +55,18 @@ class ExamRepository(
 
     suspend fun deleteAttempt(recordId: String) {
         dao.deleteById(recordId)
+    }
+
+    suspend fun saveActiveExam(exam: ActiveExamEntity) {
+        activeExamDao?.upsert(exam)
+    }
+
+    suspend fun getActiveExam(): ActiveExamEntity? {
+        return activeExamDao?.getActiveExam()
+    }
+
+    suspend fun clearActiveExam() {
+        activeExamDao?.clear()
     }
 
     fun saveLockedOmrSnapshot(recordId: String, answers: Map<Int, String>) {

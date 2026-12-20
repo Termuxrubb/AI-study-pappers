@@ -477,47 +477,207 @@ object ImageAndPdfUtils {
         return String.format("%02d:%02d", mins, secs)
     }
 
-    class PdfRendererHolder(context: Context, pdfUri: Uri) : AutoCloseable {
-        private val fileDescriptor: ParcelFileDescriptor? = runCatching {
-            val file = File(context.filesDir, "active_exam_paper_${System.currentTimeMillis()}.pdf")
-            context.contentResolver.openInputStream(pdfUri)?.use { input ->
-                FileOutputStream(file).use { output -> input.copyTo(output) }
-            }
-            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    fun copyPdfToPrivateStorage(context: Context, uri: Uri, attemptId: String): File? {
+        return runCatching {
+            val dir = File(context.filesDir, "exam_papers").apply { if (!exists()) mkdirs() }
+            val dest = File(dir, "paper_$attemptId.pdf")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(dest).use { output ->
+                    input.copyTo(output)
+                    output.flush()
+                }
+            } ?: return null
+            if (dest.length() > 0L) dest else null
         }.getOrNull()
+    }
 
-        val renderer: PdfRenderer? = fileDescriptor?.let { PdfRenderer(it) }
-        val pageCount: Int get() = renderer?.pageCount ?: 0
+    /**
+     * Thread-safe PdfRenderer wrapper backed by a heap-sized LruCache.
+     * Keeps the PDF open in the ViewModel across tab switches, supports instant aspect-ratio
+     * placeholders, two-stage (low-res then sharp) rendering, and safe eviction recycling.
+     */
+    class PdfRendererHolder private constructor(
+        val pdfFile: File
+    ) : AutoCloseable {
+        private var fileDescriptor: ParcelFileDescriptor? = null
+        private var renderer: PdfRenderer? = null
         private val mutex = Mutex()
-        private val bitmapCache = LruCache<Int, Bitmap>(16 * 1024 * 1024)
+        @Volatile
+        private var isClosed = false
 
-        suspend fun renderPage(pageIndex: Int, width: Int, height: Int): Bitmap? {
-            val r = renderer ?: return null
-            if (pageIndex !in 0 until r.pageCount) return null
-            return mutex.withLock {
-                withContext(Dispatchers.IO) {
-                    val cached = bitmapCache.get(pageIndex)
-                    if (cached != null && !cached.isRecycled) return@withContext cached
+        val pageCount: Int
+        private val pageRatios = FloatArray(500) { 0.707f } // default A4 ratio
+        private val knownRatios = BooleanArray(500)
 
+        // Size cache dynamically to ~1/8 of max JVM heap (clamped 8 MB .. 48 MB), measured in KB
+        private val maxCacheKb: Int = ((Runtime.getRuntime().maxMemory() / 1024L) / 8L)
+            .toInt()
+            .coerceIn(8 * 1024, 48 * 1024)
+
+        private val refCounts = HashMap<String, Int>()
+        private val evictedPendingRecycle = HashSet<Bitmap>()
+
+        private val bitmapCache = object : LruCache<String, Bitmap>(maxCacheKb) {
+            override fun sizeOf(key: String, value: Bitmap): Int {
+                return max(1, value.byteCount / 1024)
+            }
+
+            override fun entryRemoved(
+                evicted: Boolean,
+                key: String,
+                oldValue: Bitmap,
+                newValue: Bitmap?
+            ) {
+                if (oldValue == newValue || oldValue.isRecycled) return
+                synchronized(refCounts) {
+                    val count = refCounts[key] ?: 0
+                    if (count <= 0) {
+                        oldValue.recycle()
+                    } else {
+                        evictedPendingRecycle.add(oldValue)
+                    }
+                }
+            }
+        }
+
+        init {
+            val opened = runCatching {
+                val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                fileDescriptor = pfd
+                PdfRenderer(pfd).also { renderer = it }
+            }.getOrNull()
+            pageCount = opened?.pageCount ?: 0
+        }
+
+        fun getCachedAspectRatio(pageIndex: Int): Float {
+            return if (pageIndex in pageRatios.indices) pageRatios[pageIndex] else 0.707f
+        }
+
+        suspend fun loadPageAspectRatio(pageIndex: Int): Float {
+            if (pageIndex in knownRatios.indices && knownRatios[pageIndex]) {
+                return pageRatios[pageIndex]
+            }
+            val r = renderer ?: return 0.707f
+            if (isClosed || pageIndex !in 0 until r.pageCount) return 0.707f
+            return withContext(Dispatchers.IO) {
+                mutex.withLock {
+                    if (isClosed) return@withLock 0.707f
+                    if (pageIndex in knownRatios.indices && knownRatios[pageIndex]) {
+                        return@withLock pageRatios[pageIndex]
+                    }
                     runCatching {
                         val page = r.openPage(pageIndex)
-                        val w = max(200, width)
-                        val h = max(200, height)
-                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        val ratio = page.width.toFloat() / max(1, page.height).toFloat()
+                        page.close()
+                        val safe = ratio.coerceIn(0.45f, 1.8f)
+                        if (pageIndex in pageRatios.indices) {
+                            pageRatios[pageIndex] = safe
+                            knownRatios[pageIndex] = true
+                        }
+                        safe
+                    }.getOrDefault(0.707f)
+                }
+            }
+        }
+
+        fun getCachedBitmap(pageIndex: Int, tierKey: String): Bitmap? {
+            val key = "${pageIndex}_$tierKey"
+            val bmp = bitmapCache.get(key)
+            return if (bmp != null && !bmp.isRecycled) bmp else null
+        }
+
+        fun retainKey(key: String) {
+            synchronized(refCounts) {
+                refCounts[key] = (refCounts[key] ?: 0) + 1
+            }
+        }
+
+        fun releaseKey(key: String, bmp: Bitmap?) {
+            synchronized(refCounts) {
+                val next = (refCounts[key] ?: 1) - 1
+                if (next <= 0) {
+                    refCounts.remove(key)
+                    if (bmp != null && evictedPendingRecycle.remove(bmp) && !bmp.isRecycled) {
+                        bmp.recycle()
+                    }
+                } else {
+                    refCounts[key] = next
+                }
+            }
+        }
+
+        suspend fun renderPage(
+            pageIndex: Int,
+            targetWidthPx: Int,
+            tierKey: String
+        ): Pair<String, Bitmap>? {
+            val r = renderer ?: return null
+            if (isClosed || pageIndex !in 0 until r.pageCount) return null
+            val safeWidth = targetWidthPx.coerceIn(220, 2600)
+            val cacheKey = "${pageIndex}_$tierKey"
+
+            bitmapCache.get(cacheKey)?.let { cached ->
+                if (!cached.isRecycled) return cacheKey to cached
+            }
+
+            return withContext(Dispatchers.IO) {
+                mutex.withLock {
+                    if (isClosed) return@withLock null
+                    bitmapCache.get(cacheKey)?.let { cached ->
+                        if (!cached.isRecycled) return@withLock cacheKey to cached
+                    }
+                    runCatching {
+                        val page = r.openPage(pageIndex)
+                        val ratio = page.width.toFloat() / max(1, page.height).toFloat()
+                        if (pageIndex in pageRatios.indices) {
+                            pageRatios[pageIndex] = ratio.coerceIn(0.45f, 1.8f)
+                            knownRatios[pageIndex] = true
+                        }
+                        val targetHeight = max(1, (safeWidth / max(0.3f, ratio)).toInt()).coerceAtMost(3800)
+                        val bmp = Bitmap.createBitmap(safeWidth, targetHeight, Bitmap.Config.ARGB_8888)
                         bmp.eraseColor(Color.WHITE)
                         page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                         page.close()
-                        bitmapCache.put(pageIndex, bmp)
-                        bmp
+                        bitmapCache.put(cacheKey, bmp)
+                        cacheKey to bmp
                     }.getOrNull()
                 }
             }
         }
 
+        suspend fun preRenderFirstPages(screenWidthPx: Int = 1080) {
+            val count = min(2, pageCount)
+            for (idx in 0 until count) {
+                renderPage(idx, min(420, screenWidthPx / 2), "low")
+                renderPage(idx, min(1440, screenWidthPx), "sharp_1")
+            }
+        }
+
         override fun close() {
+            isClosed = true
             runCatching {
                 renderer?.close()
+                renderer = null
                 fileDescriptor?.close()
+                fileDescriptor = null
+            }
+            synchronized(refCounts) {
+                bitmapCache.evictAll()
+                evictedPendingRecycle.forEach { if (!it.isRecycled) it.recycle() }
+                evictedPendingRecycle.clear()
+                refCounts.clear()
+            }
+        }
+
+        companion object {
+            fun fromFile(file: File): PdfRendererHolder? {
+                if (!file.exists() || file.length() <= 0L) return null
+                return PdfRendererHolder(file).takeIf { it.pageCount > 0 }
+            }
+
+            fun fromUri(context: Context, pdfUri: Uri, attemptId: String): PdfRendererHolder? {
+                val copied = copyPdfToPrivateStorage(context, pdfUri, attemptId) ?: return null
+                return fromFile(copied)
             }
         }
     }

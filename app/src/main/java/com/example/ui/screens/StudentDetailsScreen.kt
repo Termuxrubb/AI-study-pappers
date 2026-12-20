@@ -58,12 +58,25 @@ import com.example.ui.theme.BrightGold
 import com.example.ui.theme.CrimsonAlert
 import com.example.ui.theme.ElevatedNavy
 import com.example.ui.theme.MetallicGold
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import com.example.ui.theme.EmeraldContainer
+import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.NavyOutline
 import com.example.ui.theme.SlateBlueText
+import com.example.viewmodel.PaperValidationUiState
 
 @Composable
 fun StudentDetailsScreen(
     details: StudentDetails,
+    paperValidation: PaperValidationUiState = PaperValidationUiState.Idle,
+    analysisProgress: String = "",
+    onRetryAnalysis: () -> Unit = {},
     onUpdate: ((StudentDetails) -> StudentDetails) -> Unit,
     onSubmit: () -> Unit,
     onBack: () -> Unit
@@ -120,6 +133,102 @@ fun StudentDetailsScreen(
                     style = MaterialTheme.typography.bodyLarge,
                     color = SlateBlueText
                 )
+
+                when (paperValidation) {
+                    is PaperValidationUiState.Checking -> {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ElevatedNavy.copy(alpha = 0.7f),
+                            border = BorderStroke(1.dp, MetallicGold.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(
+                                    color = BrightGold,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = analysisProgress.ifBlank { "Analysing question paper in background..." },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = BrightGold
+                                )
+                            }
+                        }
+                    }
+
+                    is PaperValidationUiState.Accepted -> {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = EmeraldContainer.copy(alpha = 0.8f),
+                            border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = EmeraldSuccess,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Paper verified (${paperValidation.analysis.subject}) — ready to start",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = EmeraldSuccess
+                                )
+                            }
+                        }
+                    }
+
+                    is PaperValidationUiState.Error,
+                    is PaperValidationUiState.Rejected -> {
+                        val msg = when (paperValidation) {
+                            is PaperValidationUiState.Error -> paperValidation.message
+                            is PaperValidationUiState.Rejected -> paperValidation.reason
+                            else -> ""
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ElevatedNavy.copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, CrimsonAlert.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = CrimsonAlert,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (paperValidation is PaperValidationUiState.Error) {
+                                    TextButton(onClick = onRetryAnalysis) {
+                                        Text("Retry", color = BrightGold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    else -> Unit
+                }
 
                 NavyCard(
                     modifier = Modifier.fillMaxWidth(),

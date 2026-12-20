@@ -71,6 +71,7 @@ import com.example.viewmodel.PaperValidationUiState
 @Composable
 fun PaperValidationScreen(
     state: PaperValidationUiState,
+    progressMessage: String = "",
     onContinueToDetails: () -> Unit,
     onUploadAnother: () -> Unit,
     onRetry: () -> Unit
@@ -122,7 +123,7 @@ fun PaperValidationScreen(
                         }
                         Spacer(Modifier.height(28.dp))
                         Text(
-                            text = stringResource(R.string.paper_checking_message),
+                            text = if (progressMessage.isNotBlank()) progressMessage else stringResource(R.string.paper_checking_message),
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onBackground,
                             textAlign = TextAlign.Center

@@ -289,6 +289,36 @@ fun omrMapFromJson(raw: String): Map<Int, String> {
     return result
 }
 
+fun omrIntMapToJson(counts: Map<Int, Int>): String {
+    val obj = JSONObject()
+    counts.toSortedMap().forEach { (q, count) -> obj.put(q.toString(), count) }
+    return obj.toString()
+}
+
+fun omrIntMapFromJson(raw: String): Map<Int, Int> {
+    if (raw.isBlank()) return emptyMap()
+    val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyMap()
+    val result = mutableMapOf<Int, Int>()
+    val keys = obj.keys()
+    while (keys.hasNext()) {
+        val key = keys.next()
+        key.toIntOrNull()?.let { result[it] = obj.optInt(key, 0) }
+    }
+    return result
+}
+
+fun pathsListToJson(paths: List<String>): String {
+    val arr = JSONArray()
+    paths.forEach { arr.put(it) }
+    return arr.toString()
+}
+
+fun pathsListFromJson(raw: String): List<String> {
+    if (raw.isBlank()) return emptyList()
+    val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+    return (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }
+}
+
 fun formatMarks(value: Double): String {
     return if (value % 1.0 == 0.0) value.toInt().toString() else String.format("%.1f", value)
 }

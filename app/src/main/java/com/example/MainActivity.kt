@@ -85,8 +85,13 @@ fun FutureDropApp(viewModel: ExamViewModel) {
         LockScreenOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT)
     }
 
+    val requiresLiveInternet = when (uiState.currentScreen) {
+        ExamScreen.PAPER_VALIDATION -> uiState.paperValidation is com.example.viewmodel.PaperValidationUiState.Checking
+        else -> false
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        if (!uiState.isOnline && uiState.currentScreen != ExamScreen.WELCOME && uiState.currentScreen != ExamScreen.CERTIFICATE) {
+        if (!uiState.isOnline && requiresLiveInternet) {
             NoInternetScreen(onRetry = viewModel::recheckInternet)
         } else {
             Crossfade(
@@ -132,9 +137,12 @@ fun FutureDropApp(viewModel: ExamViewModel) {
                             uploadedFile = uiState.uploadedFile,
                             previewBitmap = uiState.uploadPreviewBitmap,
                             errorMessage = uiState.uploadError,
+                            paperValidation = uiState.paperValidation,
+                            analysisProgress = uiState.paperAnalysisProgress,
                             onFileSelected = viewModel::onPaperFileSelected,
                             onClearFile = viewModel::clearUploadedFile,
                             onAnalyse = viewModel::analyseUploadedPaper,
+                            onContinueToDetails = viewModel::proceedToDetailsFromUpload,
                             onBack = viewModel::navigateBackIfAllowed
                         )
                     }
@@ -142,6 +150,7 @@ fun FutureDropApp(viewModel: ExamViewModel) {
                     ExamScreen.PAPER_VALIDATION -> {
                         PaperValidationScreen(
                             state = uiState.paperValidation,
+                            progressMessage = uiState.paperAnalysisProgress,
                             onContinueToDetails = viewModel::proceedToStudentDetails,
                             onUploadAnother = viewModel::clearUploadedFile,
                             onRetry = viewModel::analyseUploadedPaper
@@ -151,6 +160,9 @@ fun FutureDropApp(viewModel: ExamViewModel) {
                     ExamScreen.STUDENT_DETAILS -> {
                         StudentDetailsScreen(
                             details = uiState.studentDetails,
+                            paperValidation = uiState.paperValidation,
+                            analysisProgress = uiState.paperAnalysisProgress,
+                            onRetryAnalysis = viewModel::retryBackgroundPaperAnalysis,
                             onUpdate = viewModel::updateStudentDetails,
                             onSubmit = viewModel::startOmrExam,
                             onBack = viewModel::navigateBackIfAllowed
@@ -163,6 +175,7 @@ fun FutureDropApp(viewModel: ExamViewModel) {
                             omrState = uiState.omrState,
                             rendererHolder = viewModel.pdfRendererHolder,
                             onSelectAnswer = viewModel::lockOmrAnswer,
+                            onTabChanged = viewModel::setExamTab,
                             onRequestPause = viewModel::requestEmergencyPause,
                             onResumeFromPause = viewModel::resumeFromEmergencyPause,
                             onSubmitOmr = { viewModel.submitOmrAndLock(autoSubmitted = false) },
@@ -188,7 +201,9 @@ fun FutureDropApp(viewModel: ExamViewModel) {
                         EvaluationWaitingScreen(
                             state = uiState.evaluationUiState,
                             scannedCount = uiState.scannerState.pages.size,
-                            onRetry = viewModel::startAiEvaluation
+                            progressMessage = uiState.evaluationProgress,
+                            onRetry = viewModel::startAiEvaluation,
+                            onScanNotebookPages = viewModel::goToScannerFromEvaluation
                         )
                     }
 
