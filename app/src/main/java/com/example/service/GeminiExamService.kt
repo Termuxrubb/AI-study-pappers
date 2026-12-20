@@ -30,11 +30,15 @@ private const val TAG = "GeminiExamService"
 
 class FriendlyAiException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-class GeminiExamService(private val apiKeyProvider: () -> String) {
+class GeminiExamService(
+    private val apiKeyProvider: () -> String,
+    private val primaryModelProvider: () -> String,
+    private val fallbackModelProvider: () -> String
+) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(45, TimeUnit.SECONDS)
         .build()
 
     private val queueMutex = Mutex()
@@ -57,7 +61,9 @@ class GeminiExamService(private val apiKeyProvider: () -> String) {
 
     private fun bitmapToBase64(bitmap: Bitmap): String {
         val outputStream = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 85, outputStream)
+        // Resize notebook photo to max 1600px on long side and compress to JPEG quality 80
+        val downscaled = com.example.utils.ImageAndPdfUtils.downscaleBitmap(bitmap, 1600)
+        downscaled.compress(Bitmap.CompressFormat.JPEG, 80, outputStream)
         return Base64.encodeToString(outputStream.toByteArray(), Base64.NO_WRAP)
     }
 
@@ -98,7 +104,7 @@ class GeminiExamService(private val apiKeyProvider: () -> String) {
                             val code = response.code
                             if ((code == 429 || code == 503 || code == 504) && attempt < AppConfig.MAX_RATE_LIMIT_RETRIES) {
                                 attempt++
-                                val backoff = 2_500L * attempt
+                                val backoff = 3_000L * attempt
                                 Log.w(TAG, "Transient error $code, retrying in ${backoff}ms (attempt $attempt)")
                                 delay(backoff)
                                 continue
@@ -125,7 +131,7 @@ class GeminiExamService(private val apiKeyProvider: () -> String) {
                 } catch (e: Exception) {
                     if (attempt < AppConfig.MAX_RATE_LIMIT_RETRIES) {
                         attempt++
-                        delay(2_000L * attempt)
+                        delay(2_500L * attempt)
                         continue
                     }
                     throw FriendlyAiException("Network error contacting Gemini API: ${e.localizedMessage}", e)
@@ -137,27 +143,32 @@ class GeminiExamService(private val apiKeyProvider: () -> String) {
 
     private suspend fun requestWithFailover(buildJson: (String) -> JSONObject): String {
         return enqueueRateLimited {
+            val primary = primaryModelProvider()
+            val fallback = fallbackModelProvider()
             try {
-                callGeminiRest(AppConfig.GEMINI_PRIMARY_MODEL, buildJson(AppConfig.GEMINI_PRIMARY_MODEL))
+                callGeminiRest(primary, buildJson(primary))
             } catch (e: Exception) {
                 if (e is FriendlyAiException && (e.message?.contains("API key") == true || e.message?.contains("HTTP 400") == true || e.message?.contains("HTTP 401") == true || e.message?.contains("HTTP 403") == true)) {
                     throw e
                 }
-                Log.w(TAG, "Primary model ${AppConfig.GEMINI_PRIMARY_MODEL} failed, falling back to ${AppConfig.GEMINI_FALLBACK_MODEL}", e)
-                callGeminiRest(AppConfig.GEMINI_FALLBACK_MODEL, buildJson(AppConfig.GEMINI_FALLBACK_MODEL))
+                Log.w(TAG, "Primary model $primary failed, falling back to $fallback", e)
+                callGeminiRest(fallback, buildJson(fallback))
             }
         }
     }
 
-    suspend fun testApiKey(apiKey: String): Result<Unit> {
+    suspend fun testApiKey(apiKey: String, model: String): Result<Unit> {
         return withContext(Dispatchers.IO) {
             try {
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/${AppConfig.GEMINI_PRIMARY_MODEL}:generateContent?key=$apiKey"
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
                 val json = JSONObject().apply {
                     put("contents", JSONArray().put(JSONObject().apply {
                         put("parts", JSONArray().put(JSONObject().put("text", "Say 'OK' in strict JSON format like {\"status\":\"ok\"}")))
                     }))
-                    put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
+                    put("generationConfig", JSONObject().apply {
+                        put("responseMimeType", "application/json")
+                        put("temperature", 0.1)
+                    })
                 }
                 val req = Request.Builder().url(url).post(json.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
                 client.newCall(req).execute().use { resp ->
@@ -177,11 +188,16 @@ class GeminiExamService(private val apiKeyProvider: () -> String) {
     suspend fun validateAndExtractPaper(
         fileBytes: ByteArray,
         mimeType: String,
-        fileName: String
+        fileName: String,
+        progressCallback: (String) -> Unit = {}
     ): QuestionPaperAnalysis {
+        progressCallback("Reading document and preparing AI analysis...")
         val base64Data = Base64.encodeToString(fileBytes, Base64.NO_WRAP)
+        
+        progressCallback("Extracting questions and building answer key...")
         val instruction = """
-            You are an expert AI exam parser. Inspect this document (question paper, sample paper, test).
+            System Instruction: You are a strict, fair, and meticulous senior academic examiner for Future Drop institute.
+            Task: Is this document an exam question paper (previous year paper, model paper, sample paper, MCQ test, any class or board in any language)?
             Return STRICT JSON only (no markdown, no backticks) matching this exact schema:
             {
               "isQuestionPaper": boolean,
@@ -208,7 +224,7 @@ class GeminiExamService(private val apiKeyProvider: () -> String) {
             File name: $fileName
         """.trimIndent()
 
-        val jsonText = requestWithFailover { model ->
+        val jsonText = requestWithFailover { _ ->
             JSONObject().apply {
                 put("contents", JSONArray().put(JSONObject().apply {
                     put("parts", JSONArray().apply {
@@ -223,11 +239,13 @@ class GeminiExamService(private val apiKeyProvider: () -> String) {
                 }))
                 put("generationConfig", JSONObject().apply {
                     put("responseMimeType", "application/json")
+                    put("temperature", 0.1)
                     put("maxOutputTokens", 8192)
                 })
             }
         }
 
+        progressCallback("Finalizing question paper analysis...")
         val cleanedJson = jsonText.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
         try {
             val obj = JSONObject(cleanedJson)
@@ -270,7 +288,7 @@ class GeminiExamService(private val apiKeyProvider: () -> String) {
     suspend fun verifyNotebookPage(frameBitmap: Bitmap): Pair<Boolean, String> {
         val base64Img = bitmapToBase64(frameBitmap)
         val instruction = """
-            Inspect this camera frame. Is it a clear, sharp, well-lit handwritten notebook page?
+            System Instruction: You are a strict examiner. Inspect this camera frame. Is it a clear, sharp, well-lit handwritten notebook page?
             Return STRICT JSON only:
             {
               "isClearNotebookPage": boolean,
@@ -278,7 +296,7 @@ class GeminiExamService(private val apiKeyProvider: () -> String) {
             }
         """.trimIndent()
 
-        val jsonText = requestWithFailover { model ->
+        val jsonText = requestWithFailover { _ ->
             JSONObject().apply {
                 put("contents", JSONArray().put(JSONObject().apply {
                     put("parts", JSONArray().apply {
@@ -293,6 +311,7 @@ class GeminiExamService(private val apiKeyProvider: () -> String) {
                 }))
                 put("generationConfig", JSONObject().apply {
                     put("responseMimeType", "application/json")
+                    put("temperature", 0.1)
                     put("maxOutputTokens", 1024)
                 })
             }
@@ -309,32 +328,39 @@ class GeminiExamService(private val apiKeyProvider: () -> String) {
         }
     }
 
-    suspend fun evaluateExam(
+    suspend fun evaluateWrittenAnswers(
         paper: QuestionPaperAnalysis,
-        omrAnswers: Map<Int, String>,
-        student: StudentDetails,
+        writtenQuestions: List<PaperQuestion>,
         scannedBitmaps: List<Bitmap>
     ): EvaluationResult {
-        val omrText = if (omrAnswers.isEmpty()) "No OMR bubbles marked." else omrAnswers.toSortedMap().entries.joinToString(", ") { (q, a) -> "Q$q: $a" }
-        val paperContext = buildString {
+        if (writtenQuestions.isEmpty()) {
+            return EvaluationResult(
+                totalMarks = paper.totalMarks.toDouble(),
+                scoredMarks = 0.0,
+                marksLost = paper.totalMarks.toDouble(),
+                summary = "All questions evaluated via OMR.",
+                mistakes = emptyList(),
+                goodAnswers = listOf("OMR questionnaire completed."),
+                topicPerformance = emptyList()
+            )
+        }
+
+        val contextPrompt = buildString {
             appendLine("Subject: ${paper.subject}")
-            appendLine("Class: ${student.studentClass}")
-            appendLine("Board/Medium: ${student.boardOrMedium}")
-            appendLine("Total Marks: ${paper.totalMarks}")
-            appendLine("Answer Key Summary: ${paper.answerKeySummary}")
-            paper.questions.forEach { q ->
-                appendLine("Q${q.number} [${q.type}, ${q.marks}m]: ${q.text} | Correct: ${q.correctAnswer}")
+            appendLine("Written Questions to Grade:")
+            writtenQuestions.forEach { q ->
+                appendLine("Q${q.number} [${q.marks} marks]: ${q.text} | Ideal Answer: ${q.correctAnswer}")
             }
-            appendLine("Student OMR Answers: $omrText")
         }
 
         val instruction = """
-            Evaluate student exam performance based on OMR answers and attached handwritten notebook pages.
-            Return STRICT JSON only:
+            System Instruction: You are a strict yet fair senior academic examiner. Use only what is visible in the attached student notebook page images. Never invent text. If handwriting is unreadable, state so instead of guessing.
+            For each written question:
+            1. Transcribe what the student wrote.
+            2. Grade the transcription against the question and ideal answer. Give partial marks when part of the answer is right.
+            Return STRICT JSON only matching this schema:
             {
-              "totalMarks": number,
               "scoredMarks": number,
-              "marksLost": number,
               "summary": string,
               "mistakes": [
                 {
@@ -357,11 +383,11 @@ class GeminiExamService(private val apiKeyProvider: () -> String) {
             }
         """.trimIndent()
 
-        val jsonText = requestWithFailover { model ->
+        val jsonText = requestWithFailover { _ ->
             JSONObject().apply {
                 put("contents", JSONArray().put(JSONObject().apply {
                     put("parts", JSONArray().apply {
-                        put(JSONObject().put("text", paperContext))
+                        put(JSONObject().put("text", contextPrompt))
                         scannedBitmaps.forEach { bmp ->
                             put(JSONObject().apply {
                                 put("inline_data", JSONObject().apply {
@@ -375,18 +401,16 @@ class GeminiExamService(private val apiKeyProvider: () -> String) {
                 }))
                 put("generationConfig", JSONObject().apply {
                     put("responseMimeType", "application/json")
+                    put("temperature", 0.2)
                     put("maxOutputTokens", 8192)
                 })
             }
         }
 
         val cleaned = jsonText.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-        try {
+        return try {
             val obj = JSONObject(cleaned)
-            val totalMarks = obj.optDouble("totalMarks", paper.totalMarks.toDouble()).coerceAtLeast(1.0)
-            val scoredMarks = obj.optDouble("scoredMarks", 0.0).coerceIn(0.0, totalMarks)
-            val marksLost = obj.optDouble("marksLost", (totalMarks - scoredMarks).coerceAtLeast(0.0)).coerceAtLeast(0.0)
-
+            val scored = obj.optDouble("scoredMarks", 0.0)
             val mistakesArr = obj.optJSONArray("mistakes") ?: JSONArray()
             val mistakes = (0 until mistakesArr.length()).map { i ->
                 val m = mistakesArr.getJSONObject(i)
@@ -398,7 +422,6 @@ class GeminiExamService(private val apiKeyProvider: () -> String) {
                     marksLost = m.optDouble("marksLost", 0.0)
                 )
             }
-
             val goodArr = obj.optJSONArray("goodAnswers") ?: JSONArray()
             val goodAnswers = (0 until goodArr.length()).map { goodArr.getString(it) }
 
@@ -406,18 +429,18 @@ class GeminiExamService(private val apiKeyProvider: () -> String) {
             val topics = (0 until topicArr.length()).map { i ->
                 val t = topicArr.getJSONObject(i)
                 TopicPerformance(
-                    topic = t.optString("topic", "General"),
+                    topic = t.optString("topic", "Written Section"),
                     status = t.optString("status", "Needs Practice"),
-                    scorePercent = t.optInt("scorePercent", 0).coerceIn(0, 100),
+                    scorePercent = t.optInt("scorePercent", 50),
                     note = t.optString("note", "")
                 )
             }
 
-            return EvaluationResult(
-                totalMarks = totalMarks,
-                scoredMarks = scoredMarks,
-                marksLost = marksLost,
-                summary = obj.optString("summary", "Evaluation complete."),
+            EvaluationResult(
+                totalMarks = paper.totalMarks.toDouble(),
+                scoredMarks = scored,
+                marksLost = maxOf(0.0, paper.totalMarks.toDouble() - scored),
+                summary = obj.optString("summary", "Written answers evaluated."),
                 mistakes = mistakes,
                 goodAnswers = goodAnswers,
                 topicPerformance = topics

@@ -11,11 +11,13 @@ import com.example.AppConfig
 import com.example.data.ApiKeyManager
 import com.example.data.EvaluationResult
 import com.example.data.ExamAttemptRecord
+import com.example.data.ExamMistake
 import com.example.data.ExamScreen
 import com.example.data.QuestionPaperAnalysis
 import com.example.data.ScannedPage
 import com.example.data.StudentDetails
 import com.example.data.UploadedPaperFile
+import com.example.data.formatMarks
 import com.example.data.local.AppDatabase
 import com.example.data.local.ExamRepository
 import com.example.service.FriendlyAiException
@@ -84,11 +86,14 @@ data class FutureDropUiState(
     val currentScreen: ExamScreen = ExamScreen.WELCOME,
     val isOnline: Boolean = true,
     val apiKey: String = "",
+    val primaryModel: String = AppConfig.GEMINI_PRIMARY_MODEL,
+    val fallbackModel: String = AppConfig.GEMINI_FALLBACK_MODEL,
     val isKeyTesting: Boolean = false,
     val keyTestResult: String? = null,
     val uploadedFile: UploadedPaperFile? = null,
     val uploadPreviewBitmap: Bitmap? = null,
     val uploadError: String? = null,
+    val paperAnalysisProgress: String = "",
     val paperValidation: PaperValidationUiState = PaperValidationUiState.Idle,
     val activePaper: QuestionPaperAnalysis? = null,
     val studentDetails: StudentDetails = StudentDetails(),
@@ -107,7 +112,17 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
     private val networkMonitor = NetworkMonitor(context)
 
     private var currentApiKey = ""
-    private val geminiService = GeminiExamService { currentApiKey }
+    private var currentPrimaryModel = AppConfig.GEMINI_PRIMARY_MODEL
+    private var currentFallbackModel = AppConfig.GEMINI_FALLBACK_MODEL
+
+    private val geminiService = GeminiExamService(
+        apiKeyProvider = { currentApiKey },
+        primaryModelProvider = { currentPrimaryModel },
+        fallbackModelProvider = { currentFallbackModel }
+    )
+
+    var pdfRendererHolder: ImageAndPdfUtils.PdfRendererHolder? = null
+        private set
 
     val historyRecords: StateFlow<List<ExamAttemptRecord>> = repository.historyFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
@@ -133,21 +148,33 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            ApiKeyManager.getApiKeyFlow(context).collect { key ->
-                currentApiKey = key
-                _uiState.update { it.copy(apiKey = key) }
+            ApiKeyManager.getSettingsFlow(context).collect { settings ->
+                currentApiKey = settings.apiKey
+                currentPrimaryModel = settings.primaryModel
+                currentFallbackModel = settings.fallbackModel
+                _uiState.update {
+                    it.copy(
+                        apiKey = settings.apiKey,
+                        primaryModel = settings.primaryModel,
+                        fallbackModel = settings.fallbackModel
+                    )
+                }
             }
         }
     }
 
-    fun saveApiKey(key: String) {
+    fun saveSettings(key: String, primary: String, fallback: String) {
         viewModelScope.launch {
-            ApiKeyManager.saveApiKey(context, key)
-            showToast("API key saved successfully.")
+            ApiKeyManager.saveSettings(context, key, primary, fallback)
+            showToast("Settings saved successfully.")
         }
     }
 
-    fun testApiKey(keyToTest: String) {
+    fun saveApiKey(key: String) {
+        saveSettings(key, currentPrimaryModel, currentFallbackModel)
+    }
+
+    fun testApiKey(keyToTest: String, modelToTest: String) {
         val key = keyToTest.trim()
         if (key.isBlank()) {
             _uiState.update { it.copy(keyTestResult = "API key cannot be empty.") }
@@ -155,11 +182,11 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
         }
         _uiState.update { it.copy(isKeyTesting = true, keyTestResult = null) }
         viewModelScope.launch {
-            val result = geminiService.testApiKey(key)
+            val result = geminiService.testApiKey(key, modelToTest.ifBlank { currentPrimaryModel })
             _uiState.update {
                 it.copy(
                     isKeyTesting = false,
-                    keyTestResult = if (result.isSuccess) "Success! API key is valid and working." else "Failed: ${result.exceptionOrNull()?.localizedMessage}"
+                    keyTestResult = if (result.isSuccess) "Success! Model and API key are valid." else "Failed: ${result.exceptionOrNull()?.localizedMessage}"
                 )
             }
         }
@@ -178,7 +205,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
         val online = networkMonitor.recheck()
         _uiState.update { it.copy(isOnline = online) }
         if (!online) {
-            showToast("Still offline. Please check Wi-Fi or mobile data.")
+            showToast("Still offline. Please check connection.")
         }
     }
 
@@ -204,12 +231,16 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
         }
         stopExamTimers()
         currentAttemptId = UUID.randomUUID().toString()
+        pdfRendererHolder?.close()
+        pdfRendererHolder = null
+
         _uiState.update {
             it.copy(
                 currentScreen = ExamScreen.UPLOAD_PAPER,
                 uploadedFile = null,
                 uploadPreviewBitmap = null,
                 uploadError = null,
+                paperAnalysisProgress = "",
                 paperValidation = PaperValidationUiState.Idle,
                 activePaper = null,
                 studentDetails = StudentDetails(),
@@ -255,7 +286,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         uploadedFile = null,
                         uploadPreviewBitmap = null,
-                        uploadError = "Unsupported file type. Please pick a PDF or image (JPG, PNG, WEBP)."
+                        uploadError = "Unsupported file type. Please pick a PDF or image."
                     )
                 }
                 return@launch
@@ -265,7 +296,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         uploadedFile = null,
                         uploadPreviewBitmap = null,
-                        uploadError = "File is too large (${ImageAndPdfUtils.formatFileSize(meta.sizeBytes)}). Maximum allowed is 18 MB."
+                        uploadError = "File exceeds 18 MB limit."
                     )
                 }
                 return@launch
@@ -286,61 +317,54 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                     uploadError = null
                 )
             }
+
+            // Initialize PDF Renderer holder in background for fast loading
+            if (meta.mimeType == "application/pdf" || meta.fileName.lowercase().endsWith(".pdf")) {
+                pdfRendererHolder?.close()
+                pdfRendererHolder = withContext(Dispatchers.IO) {
+                    ImageAndPdfUtils.PdfRendererHolder(context, uri)
+                }
+            }
+
+            // Kick off background paper analysis immediately as requested
+            startBackgroundPaperAnalysis(uri, meta)
         }
     }
 
-    fun clearUploadedFile() {
+    private fun startBackgroundPaperAnalysis(uri: Uri, meta: UploadedPaperFile) {
         _uiState.update {
             it.copy(
-                uploadedFile = null,
-                uploadPreviewBitmap = null,
-                uploadError = null,
-                paperValidation = PaperValidationUiState.Idle,
-                currentScreen = ExamScreen.UPLOAD_PAPER
-            )
-        }
-    }
-
-    fun analyseUploadedPaper() {
-        val file = _uiState.value.uploadedFile ?: return
-        if (!networkMonitor.recheck()) {
-            _uiState.update { it.copy(isOnline = false) }
-            return
-        }
-
-        _uiState.update {
-            it.copy(
-                currentScreen = ExamScreen.PAPER_VALIDATION,
-                paperValidation = PaperValidationUiState.Checking
+                paperValidation = PaperValidationUiState.Checking,
+                paperAnalysisProgress = "Reading document..."
             )
         }
 
         viewModelScope.launch {
             try {
-                val uri = Uri.parse(file.uriString)
                 val (bytes, sendMime) = withContext(Dispatchers.IO) {
-                    if (file.mimeType.startsWith("image/")) {
+                    if (meta.mimeType.startsWith("image/")) {
                         val bmp = ImageAndPdfUtils.decodeSampledBitmap(context, uri, 1400)
-                            ?: throw FriendlyAiException("Could not read image file. Please try another file.")
+                            ?: throw FriendlyAiException("Could not read image file.")
                         val out = java.io.ByteArrayOutputStream()
                         bmp.compress(Bitmap.CompressFormat.JPEG, 86, out)
                         out.toByteArray() to "image/jpeg"
                     } else {
                         val raw = ImageAndPdfUtils.readFileBytes(context, uri)
-                            ?: throw FriendlyAiException("Could not read PDF file. Please select it again.")
-                        if (raw.size > AppConfig.MAX_UPLOAD_BYTES) {
-                            throw FriendlyAiException("PDF exceeds the 18 MB limit. Please upload a smaller file.")
-                        }
+                            ?: throw FriendlyAiException("Could not read PDF file.")
                         raw to "application/pdf"
                     }
                 }
 
-                val analysis = geminiService.validateAndExtractPaper(bytes, sendMime, file.fileName)
+                val analysis = geminiService.validateAndExtractPaper(bytes, sendMime, meta.fileName) { progress ->
+                    _uiState.update { it.copy(paperAnalysisProgress = progress) }
+                }
+
                 if (analysis.isQuestionPaper) {
                     _uiState.update {
                         it.copy(
                             activePaper = analysis,
-                            paperValidation = PaperValidationUiState.Accepted(analysis)
+                            paperValidation = PaperValidationUiState.Accepted(analysis),
+                            paperAnalysisProgress = "Analysis complete."
                         )
                     }
                 } else {
@@ -349,27 +373,44 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                             activePaper = null,
                             paperValidation = PaperValidationUiState.Rejected(
                                 analysis.rejectionReason.ifBlank { "This does not look like a question paper." }
-                            )
+                            ),
+                            paperAnalysisProgress = ""
                         )
                     }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: FriendlyAiException) {
-                _uiState.update {
-                    it.copy(paperValidation = PaperValidationUiState.Error(e.message ?: "Validation failed."))
-                }
             } catch (e: Exception) {
-                Log.e("ExamViewModel", "Paper validation failed", e)
+                Log.e("ExamViewModel", "Background paper analysis failed", e)
                 _uiState.update {
                     it.copy(
                         paperValidation = PaperValidationUiState.Error(
                             e.localizedMessage ?: "Failed to analyse question paper. Please retry."
-                        )
+                        ),
+                        paperAnalysisProgress = ""
                     )
                 }
             }
         }
+    }
+
+    fun clearUploadedFile() {
+        pdfRendererHolder?.close()
+        pdfRendererHolder = null
+        _uiState.update {
+            it.copy(
+                uploadedFile = null,
+                uploadPreviewBitmap = null,
+                uploadError = null,
+                paperAnalysisProgress = "",
+                paperValidation = PaperValidationUiState.Idle,
+                currentScreen = ExamScreen.UPLOAD_PAPER
+            )
+        }
+    }
+
+    fun analyseUploadedPaper() {
+        val file = _uiState.value.uploadedFile ?: return
+        if (_uiState.value.paperValidation is PaperValidationUiState.Accepted) return
+        startBackgroundPaperAnalysis(Uri.parse(file.uriString), file)
     }
 
     fun proceedToStudentDetails() {
@@ -752,16 +793,60 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             try {
-                val bitmaps = withContext(Dispatchers.IO) {
-                    state.scannerState.pages.mapNotNull { page ->
-                        ImageAndPdfUtils.decodeBitmapFromFile(page.filePath, maxDim = 1024)
+                // Part C: Exact OMR grading in plain code (zero AI quota for MCQ)
+                val omrAnswers = state.omrState.lockedAnswers
+                var omrScoredMarks = 0.0
+                val omrMistakes = mutableListOf<ExamMistake>()
+
+                val mcqQuestions = paper.questions.filter { it.type.contains("MCQ", true) }
+                val writtenQuestions = paper.questions.filter { !it.type.contains("MCQ", true) }
+
+                mcqQuestions.forEach { q ->
+                    val studentAns = omrAnswers[q.number]?.trim() ?: ""
+                    val correctAns = q.correctAnswer.trim()
+                    if (studentAns.isNotBlank() && studentAns.equals(correctAns, ignoreCase = true)) {
+                        omrScoredMarks += q.marks.toDouble()
+                    } else {
+                        omrMistakes.add(
+                            ExamMistake(
+                                questionNumber = q.number.toString(),
+                                studentAnswer = studentAns.ifBlank { "Not attempted" },
+                                correctAnswer = correctAns,
+                                explanation = "Correct option was $correctAns.",
+                                marksLost = q.marks.toDouble()
+                            )
+                        )
                     }
                 }
-                val result: EvaluationResult = geminiService.evaluateExam(
+
+                // Send only written questions + notebook pages to AI for evaluation
+                val bitmaps = withContext(Dispatchers.IO) {
+                    state.scannerState.pages.mapNotNull { page ->
+                        ImageAndPdfUtils.decodeBitmapFromFile(page.filePath, maxDim = 1280)
+                    }
+                }
+
+                val writtenResult = geminiService.evaluateWrittenAnswers(
                     paper = paper,
-                    omrAnswers = state.omrState.lockedAnswers,
-                    student = state.studentDetails,
+                    writtenQuestions = writtenQuestions,
                     scannedBitmaps = bitmaps
+                )
+
+                val totalPossible = paper.totalMarks.toDouble()
+                val totalScored = (omrScoredMarks + writtenResult.scoredMarks).coerceIn(0.0, totalPossible)
+                val totalLost = (totalPossible - totalScored).coerceAtLeast(0.0)
+
+                val combinedMistakes = omrMistakes + writtenResult.mistakes
+                val combinedGoodAnswers = (listOf("Accurate OMR grading completed.") + writtenResult.goodAnswers).distinct()
+
+                val finalResult = EvaluationResult(
+                    totalMarks = totalPossible,
+                    scoredMarks = totalScored,
+                    marksLost = totalLost,
+                    summary = "OMR score: ${formatMarks(omrScoredMarks)} | Written score: ${formatMarks(writtenResult.scoredMarks)}. ${writtenResult.summary}",
+                    mistakes = combinedMistakes,
+                    goodAnswers = combinedGoodAnswers,
+                    topicPerformance = writtenResult.topicPerformance
                 )
 
                 val now = System.currentTimeMillis()
@@ -772,13 +857,17 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                     formattedDate = formattedDate,
                     paperAnalysis = paper,
                     studentDetails = state.studentDetails,
-                    omrAnswers = state.omrState.lockedAnswers,
+                    omrAnswers = omrAnswers,
                     scannedPagePaths = state.scannerState.pages.map { it.filePath },
-                    evaluationResult = result,
+                    evaluationResult = finalResult,
                     certificateImagePath = null
                 )
 
                 repository.saveAttempt(record)
+
+                // Close PDF renderer when exam evaluation finishes
+                pdfRendererHolder?.close()
+                pdfRendererHolder = null
 
                 _uiState.update {
                     it.copy(
@@ -887,6 +976,8 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         stopExamTimers()
+        pdfRendererHolder?.close()
+        pdfRendererHolder = null
         networkMonitor.unregister()
     }
 }

@@ -117,9 +117,11 @@ fun FutureDropApp(viewModel: ExamViewModel) {
                     ExamScreen.SETTINGS -> {
                         SettingsScreen(
                             currentApiKey = uiState.apiKey,
+                            currentPrimaryModel = uiState.primaryModel,
+                            currentFallbackModel = uiState.fallbackModel,
                             isTesting = uiState.isKeyTesting,
                             testResult = uiState.keyTestResult,
-                            onSaveKey = viewModel::saveApiKey,
+                            onSaveSettings = viewModel::saveSettings,
                             onTestKey = viewModel::testApiKey,
                             onBack = viewModel::closeSettings
                         )
@@ -159,6 +161,7 @@ fun FutureDropApp(viewModel: ExamViewModel) {
                         OmrExamScreen(
                             subjectTitle = uiState.activePaper?.subject ?: "Exam",
                             omrState = uiState.omrState,
+                            rendererHolder = viewModel.pdfRendererHolder,
                             onSelectAnswer = viewModel::lockOmrAnswer,
                             onRequestPause = viewModel::requestEmergencyPause,
                             onResumeFromPause = viewModel::resumeFromEmergencyPause,

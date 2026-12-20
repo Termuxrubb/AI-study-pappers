@@ -16,10 +16,16 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.ParcelFileDescriptor
+import android.util.LruCache
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import com.example.AppConfig
 import com.example.R
 import com.example.data.ExamAttemptRecord
@@ -470,4 +476,50 @@ object ImageAndPdfUtils {
         val secs = safe % 60
         return String.format("%02d:%02d", mins, secs)
     }
+
+    class PdfRendererHolder(context: Context, pdfUri: Uri) : AutoCloseable {
+        private val fileDescriptor: ParcelFileDescriptor? = runCatching {
+            val file = File(context.filesDir, "active_exam_paper_${System.currentTimeMillis()}.pdf")
+            context.contentResolver.openInputStream(pdfUri)?.use { input ->
+                FileOutputStream(file).use { output -> input.copyTo(output) }
+            }
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        }.getOrNull()
+
+        val renderer: PdfRenderer? = fileDescriptor?.let { PdfRenderer(it) }
+        val pageCount: Int get() = renderer?.pageCount ?: 0
+        private val mutex = Mutex()
+        private val bitmapCache = LruCache<Int, Bitmap>(16 * 1024 * 1024)
+
+        suspend fun renderPage(pageIndex: Int, width: Int, height: Int): Bitmap? {
+            val r = renderer ?: return null
+            if (pageIndex !in 0 until r.pageCount) return null
+            return mutex.withLock {
+                withContext(Dispatchers.IO) {
+                    val cached = bitmapCache.get(pageIndex)
+                    if (cached != null && !cached.isRecycled) return@withContext cached
+
+                    runCatching {
+                        val page = r.openPage(pageIndex)
+                        val w = max(200, width)
+                        val h = max(200, height)
+                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        bmp.eraseColor(Color.WHITE)
+                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        page.close()
+                        bitmapCache.put(pageIndex, bmp)
+                        bmp
+                    }.getOrNull()
+                }
+            }
+        }
+
+        override fun close() {
+            runCatching {
+                renderer?.close()
+                fileDescriptor?.close()
+            }
+        }
+    }
 }
+

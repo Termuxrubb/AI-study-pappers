@@ -15,8 +15,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -44,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -51,19 +50,23 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun SettingsScreen(
     currentApiKey: String,
+    currentPrimaryModel: String,
+    currentFallbackModel: String,
     isTesting: Boolean,
     testResult: String?,
-    onSaveKey: (String) -> Unit,
-    onTestKey: (String) -> Unit,
+    onSaveSettings: (key: String, primary: String, fallback: String) -> Unit,
+    onTestKey: (key: String, primary: String) -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     var keyInput by remember(currentApiKey) { mutableStateOf(currentApiKey) }
+    var primaryInput by remember(currentPrimaryModel) { mutableStateOf(currentPrimaryModel) }
+    var fallbackInput by remember(currentFallbackModel) { mutableStateOf(currentFallbackModel) }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Gemini API Settings", fontWeight = FontWeight.Bold, color = Color(0xFFFFD700)) },
+                title = { Text("Gemini API & Model Settings", fontWeight = FontWeight.Bold, color = Color(0xFFFFD700)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
@@ -104,7 +107,7 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Future Drop requires your own free Gemini API key from Google AI Studio to analyze question papers and evaluate handwritten answer sheets.",
+                            text = "Future Drop requires your free Gemini API key from Google AI Studio to analyze question papers and evaluate student answer sheets.",
                             fontSize = 14.sp,
                             color = Color.White.copy(alpha = 0.8f)
                         )
@@ -133,12 +136,13 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.padding(20.dp)) {
                         Text(
-                            text = "Enter API Key",
+                            text = "Configuration & Model Names",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
+
                         OutlinedTextField(
                             value = keyInput,
                             onValueChange = { keyInput = it },
@@ -148,11 +152,34 @@ fun SettingsScreen(
                             visualTransformation = PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth()
                         )
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        OutlinedTextField(
+                            value = primaryInput,
+                            onValueChange = { primaryInput = it },
+                            label = { Text("Primary Gemini Model") },
+                            placeholder = { Text("gemini-3.5-flash-lite") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        OutlinedTextField(
+                            value = fallbackInput,
+                            onValueChange = { fallbackInput = it },
+                            label = { Text("Fallback Gemini Model") },
+                            placeholder = { Text("gemini-1.5-flash") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
                         Spacer(modifier = Modifier.height(16.dp))
 
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Button(
-                                onClick = { onTestKey(keyInput) },
+                                onClick = { onTestKey(keyInput, primaryInput.ifBlank { "gemini-3.5-flash-lite" }) },
                                 enabled = !isTesting && keyInput.isNotBlank(),
                                 modifier = Modifier.fillMaxWidth(),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E5B88))
@@ -160,19 +187,19 @@ fun SettingsScreen(
                                 if (isTesting) {
                                     CircularProgressIndicator(color = Color.White, modifier = Modifier.height(20.dp))
                                 } else {
-                                    Text("Test Key")
+                                    Text("Test Key & Connection")
                                 }
                             }
 
                             Spacer(modifier = Modifier.height(8.dp))
 
                             Button(
-                                onClick = { onSaveKey(keyInput) },
+                                onClick = { onSaveSettings(keyInput, primaryInput, fallbackInput) },
                                 enabled = keyInput.isNotBlank(),
                                 modifier = Modifier.fillMaxWidth(),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD700), contentColor = Color(0xFF0A1A3F))
                             ) {
-                                Text("Save Key", fontWeight = FontWeight.Bold)
+                                Text("Save Settings", fontWeight = FontWeight.Bold)
                             }
                         }
 
@@ -190,9 +217,10 @@ fun SettingsScreen(
 
                 Spacer(modifier = Modifier.height(24.dp))
                 Text(
-                    text = "Note: Your API key is stored securely on your device and is never shared.",
+                    text = "Note: Stored securely on your device. You can switch to stronger models whenever free tier limits permit.",
                     fontSize = 12.sp,
-                    color = Color.White.copy(alpha = 0.5f)
+                    color = Color.White.copy(alpha = 0.5f),
+                    textAlign = TextAlign.Center
                 )
             }
         }
